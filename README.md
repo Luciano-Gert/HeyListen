@@ -9,10 +9,18 @@
   Search, play, queue, seek and change volume, with SponsorBlock skipping and ad muting built in.
 </p>
 
-<p align="center">
-  <img src="docs/screenshots/search-light.png" width="400" alt="HeyListen! search tab, light mode">
-  <img src="docs/screenshots/upnext-dark.png" width="400" alt="HeyListen! Up Next tab, dark mode">
-</p>
+<table align="center">
+  <tr>
+    <td align="center" valign="top"><img src="docs/screenshots/real-app.png" width="270" alt="HeyListen! running in the macOS menu bar"></td>
+    <td align="center" valign="top"><img src="docs/screenshots/search-light.png" width="270" alt="HeyListen! search tab, light mode"></td>
+    <td align="center" valign="top"><img src="docs/screenshots/upnext-dark.png" width="270" alt="HeyListen! Up Next tab, dark mode"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>In the menu bar</sub></td>
+    <td align="center"><sub>Search (light)</sub></td>
+    <td align="center"><sub>Up Next (dark)</sub></td>
+  </tr>
+</table>
 
 > [!WARNING]
 > **This project was vibe coded.** It was built entirely by chatting with an AI coding agent ([Claude Code](https://claude.com/claude-code)): the author described features, tested the app on a real TV and gave feedback, and the AI wrote the code. It hasn't been reviewed line by line by a human. It works for the author, but use it at your own risk, and expect rough edges.
