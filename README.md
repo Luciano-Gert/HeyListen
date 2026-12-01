@@ -5,8 +5,8 @@
 <h1 align="center">HeyListen!</h1>
 
 <p align="center">
-  <b>Control the YouTube app on your TV from the macOS menu bar.</b><br>
-  Search, play, queue, seek and change volume, with SponsorBlock skipping and ad muting built in.
+  <b>SponsorBlock and ad muting for the YouTube app on your TV, in a native macOS menu bar app.</b><br>
+  Sponsor reads get skipped, ads get muted or skipped, and you search, queue and control playback from your Mac. No phone, no Docker, no server.
 </p>
 
 <table align="center">
@@ -22,22 +22,28 @@
   </tr>
 </table>
 
-> [!WARNING]
-> **This project was vibe coded.** It was built entirely by chatting with an AI coding agent ([Claude Code](https://claude.com/claude-code)): the author described features, tested the app on a real TV and gave feedback, and the AI wrote the code. It hasn't been reviewed line by line by a human. It works for the author, but use it at your own risk, and expect rough edges.
-
 ---
+
+## Why HeyListen!?
+
+Watching YouTube on the TV means sitting through sponsor reads and ads, and reaching for your phone every time you want to queue something.
+
+- **Sponsors skipped automatically.** Sponsor reads, intros, outros, self-promotion and more are skipped using [SponsorBlock](https://sponsor.ajay.app)'s crowd-sourced data, with the segments shown right on the seek bar.
+- **Ads muted or skipped.** When an ad starts on the TV, HeyListen! presses "Skip Ad" as soon as it's allowed. Until then it mutes the TV and restores your volume afterwards.
+- **A native app, not a server.** [iSponsorBlockTV](https://github.com/dmunozv04/iSponsorBlockTV) pioneered SponsorBlock on TVs, but it runs headless: a Python service or Docker container you set up from the terminal and leave running. HeyListen! does the same job as a regular Mac app. Download it, type the code from your TV, done. And you get a full remote with it.
+- **Your phone stays in your pocket.** Search, play, queue and change volume from the menu bar while you're at your Mac.
 
 ## What it does
 
 HeyListen! pairs with the YouTube app on your TV the same way the YouTube phone app does: through **"Link with TV code"** (YouTube's *Lounge* protocol). Then it sits in your menu bar as a remote:
 
+- **SponsorBlock**: automatically skips sponsor reads, intros, outros, self-promotion and more (categories are configurable).
+- **Ads**: mutes native YouTube ads and clicks "Skip Ad" when it's available.
 - **Now playing**: title, channel, thumbnail, seek bar with SponsorBlock segments marked in orange, previous / play-pause / next.
 - **Volume**: a Control Center–style vertical volume slider; click the speaker to mute.
 - **Search** YouTube right from the menu bar, or paste a YouTube link / video ID.
 - **Play now, play next, or add to the queue** from any search result.
 - **Up Next**: your queue, plus an optional *Recently Played* history.
-- **SponsorBlock**: automatically skips sponsor reads, intros, outros, self-promotion and more (categories are configurable).
-- **Ads**: mutes native YouTube ads and clicks "Skip Ad" when it's available.
 - **Light and dark mode**, no Dock icon, optional launch at login.
 
 The name is a nod to Navi, the fairy from *The Legend of Zelda* who keeps shouting "Hey, listen!", because under the hood the app holds a connection open and *listens* to everything your TV does.
@@ -156,7 +162,9 @@ HeyListen! stands on the shoulders of these projects. Thank you!
 - **[iSponsorBlockTV](https://github.com/dmunozv04/iSponsorBlockTV)** by [@dmunozv04](https://github.com/dmunozv04) (GPL-3.0): the original "SponsorBlock for YouTube on TV" project. HeyListen!'s Lounge connection parameters, ad-muting/skip approach and SponsorBlock integration were ported to Swift from it.
 - **[pyytlounge](https://github.com/FabioGNR/pyytlounge)** by [@FabioGNR](https://github.com/FabioGNR) (GPL-3.0): the Python YouTube Lounge API library iSponsorBlockTV is built on, and the best reference for how the Lounge protocol works.
 - **[SponsorBlock](https://sponsor.ajay.app)** by [@ajayyy](https://github.com/ajayyy) and its community: the API and the crowd-sourced segment data. SponsorBlock data is licensed under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).
-- Built with **[Claude Code](https://claude.com/claude-code)** (see the vibe-coding note above).
+- Built with **[Claude Code](https://claude.com/claude-code)** (see the note below).
+
+<sub>**About how this was built:** HeyListen! was vibe coded. The author described the features, tested every build on a real TV and gave feedback, and [Claude Code](https://claude.com/claude-code) wrote the code. It has unit tests but hasn't been reviewed line by line by a human, so expect some rough edges and please [open an issue](https://github.com/Luciano-Gert/HeyListen/issues) if something breaks.</sub>
 
 ## License
 
