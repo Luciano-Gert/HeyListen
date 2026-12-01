@@ -46,7 +46,7 @@ The name is a nod to Navi, the fairy from *The Legend of Zelda* who keeps shouti
 
 - macOS 15 (Sequoia) or later
 - Xcode 16 or later (to build it, see below)
-- A TV app with YouTube's **Link with TV code** option. Tested on **Apple TV**. Other YouTube TV apps (smart TVs, consoles, streaming sticks) use the same protocol and should work, but they're untested.
+- Any TV with the YouTube app's **Link with TV code** option. Tested on **Apple TV** and **Samsung smart TVs**. Other YouTube TV apps (other smart TVs, consoles, streaming sticks) use the same protocol and should work too.
 
 ## Download
 
