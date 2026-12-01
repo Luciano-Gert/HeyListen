@@ -48,9 +48,21 @@ The name is a nod to Navi, the fairy from *The Legend of Zelda* who keeps shouti
 - Xcode 16 or later (to build it, see below)
 - A TV app with YouTube's **Link with TV code** option. Tested on **Apple TV**. Other YouTube TV apps (smart TVs, consoles, streaming sticks) use the same protocol and should work, but they're untested.
 
-## Install (build from source)
+## Download
 
-There's no prebuilt download yet. Unsigned apps downloaded from the internet get blocked by Gatekeeper, so the simplest way is to build it yourself:
+Grab the latest `HeyListen-vX.Y.zip` from the **[Releases page](https://github.com/Luciano-Gert/HeyListen/releases/latest)**, unzip it, and move `HeyListen.app` to your Applications folder. It runs on Apple Silicon and Intel Macs.
+
+> [!IMPORTANT]
+> HeyListen! isn't signed with a paid Apple Developer certificate, so macOS blocks it the first time:
+> 1. Open the app. macOS says it can't be opened. Click **Done**.
+> 2. Go to **System Settings › Privacy & Security**, scroll down, and click **Open Anyway** next to HeyListen.
+> 3. Confirm with **Open Anyway** and your password. You only have to do this once.
+>
+> Or, in Terminal: `xattr -dr com.apple.quarantine /Applications/HeyListen.app`
+
+## Build from source
+
+If you'd rather build it yourself:
 
 ```bash
 git clone https://github.com/Luciano-Gert/HeyListen.git
