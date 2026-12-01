@@ -1,0 +1,52 @@
+name: HeyListen
+options:
+  bundleIdPrefix: com.luciano
+  deploymentTarget:
+    macOS: "15.0"
+settings:
+  SWIFT_VERSION: "6.0"
+  SWIFT_STRICT_CONCURRENCY: complete
+  MACOSX_DEPLOYMENT_TARGET: "15.0"
+targets:
+  HeyListen:
+    type: application
+    platform: macOS
+    sources:
+      - HeyListen
+    settings:
+      PRODUCT_NAME: HeyListen
+      PRODUCT_MODULE_NAME: HeyListen
+      PRODUCT_BUNDLE_IDENTIFIER: com.luciano.HeyListen
+      INFOPLIST_FILE: HeyListen/Info.plist
+      CODE_SIGN_ENTITLEMENTS: HeyListen/HeyListen.entitlements
+      ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      ENABLE_HARDENED_RUNTIME: YES
+      CODE_SIGN_IDENTITY: "-"
+      SWIFT_STRICT_CONCURRENCY: complete
+  HeyListenTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - HeyListenTests
+    dependencies:
+      - target: HeyListen
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.luciano.HeyListenTests
+      GENERATE_INFOPLIST_FILE: YES
+      ENABLE_HARDENED_RUNTIME: YES
+      CODE_SIGN_IDENTITY: "-"
+      SWIFT_STRICT_CONCURRENCY: complete
+schemes:
+  HeyListen:
+    build:
+      targets:
+        HeyListen: all
+        HeyListenTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - HeyListenTests
+    archive:
+      config: Release
