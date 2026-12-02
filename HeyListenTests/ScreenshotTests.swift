@@ -71,7 +71,7 @@ struct ScreenshotTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         let history = played.map(queueItem)
         defaults.set(try JSONEncoder().encode(history), forKey: "playedHistory")
-        let queue = QueueManager(loungeClient: LoungeClient(), isHistoryEnabled: { true }, historyDefaults: defaults)
+        let queue = QueueManager(loungeClient: LoungeClient.isolatedForTests(), isHistoryEnabled: { true }, historyDefaults: defaults)
         queue.queue = upNext.map(queueItem)
 
         let search = SearchService()

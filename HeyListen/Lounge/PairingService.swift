@@ -50,13 +50,7 @@ public final class PairingService: Sendable {
         guard let url = URL(string: "\(Self.loungeApiBase)/pairing/get_screen") else {
             throw PairingError.invalidPairingCode
         }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-
-        let bodyString = "pairing_code=\(normalizedCode)"
-        request.httpBody = bodyString.data(using: .utf8)
+        let request = URLRequest.formPost(url, ["pairing_code": normalizedCode])
 
         AppLog.info(Self.logCategory, "Submitting pairing code (digits=\(normalizedCode.count)) to /pairing/get_screen")
 
@@ -83,16 +77,16 @@ public final class PairingService: Sendable {
         }
 
         let deviceName = screenDict["name"] as? String
+        // Re-pairing the same TV keeps our remote's id, so the TV doesn't see a new device.
         let existing = try? credentialStore.load()
-        let stableDeviceId = (existing?.screenId == screenId && !(existing?.deviceId.isEmpty ?? true))
-            ? existing!.deviceId
-            : UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        let deviceId = existing.flatMap { $0.screenId == screenId && !$0.deviceId.isEmpty ? $0.deviceId : nil }
+            ?? LoungeCredentials.newDeviceId()
 
         let credentials = LoungeCredentials(
             screenId: screenId,
             loungeToken: loungeToken,
             deviceName: deviceName,
-            deviceId: stableDeviceId
+            deviceId: deviceId
         )
 
         try credentialStore.save(credentials: credentials)
@@ -105,15 +99,8 @@ public final class PairingService: Sendable {
             throw PairingError.invalidPairingCode
         }
 
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-
-        let bodyString = "screen_ids=\(screenId)"
-        request.httpBody = bodyString.data(using: .utf8)
-
         AppLog.info(Self.logCategory, "Refreshing lounge token via /pairing/get_lounge_token_batch")
-        let (data, response) = try await gateway.request(request)
+        let (data, response) = try await gateway.request(.formPost(url, ["screen_ids": screenId]))
         guard response.statusCode == 200 else {
             AppLog.error(Self.logCategory, "Token refresh returned HTTP \(response.statusCode)")
             throw PairingError.serverRejected(statusCode: response.statusCode)
@@ -129,12 +116,11 @@ public final class PairingService: Sendable {
         }
 
         let existing = try? credentialStore.load()
-        let stableDeviceId = existing?.deviceId ?? UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         let updated = LoungeCredentials(
             screenId: newScreenId,
             loungeToken: newLoungeToken,
             deviceName: existing?.deviceName,
-            deviceId: stableDeviceId
+            deviceId: existing?.deviceId ?? LoungeCredentials.newDeviceId()
         )
         try credentialStore.save(credentials: updated)
         AppLog.info(Self.logCategory, "Refreshed lounge token successfully (token=\(AppLog.tokenSummary(newLoungeToken)))")

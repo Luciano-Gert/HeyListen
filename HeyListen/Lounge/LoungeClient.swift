@@ -6,6 +6,10 @@ public actor LoungeClient {
     private static let logCategory = "LoungeClient"
     private static let apiBase = "https://www.youtube.com/api/lounge"
     private static let clientApp = "ytios-phone-20.15.1"
+    /// Statuses meaning the server no longer knows our session (or token): reconnect from scratch.
+    private static let sessionDeadStatuses: Set<Int> = [400, 401, 404, 410]
+    /// Statuses meaning the lounge token itself expired: refresh it before reconnecting.
+    private static let tokenExpiredStatuses: Set<Int> = [401, 410]
 
     private let gateway: NetworkGateway
     private let credentialStore: CredentialStore
@@ -110,6 +114,11 @@ public actor LoungeClient {
         activeStreamTask = nil
         watchdogTask?.cancel()
         watchdogTask = nil
+        resetSession()
+    }
+
+    /// Forgets the current session so the next poll or command binds a new one.
+    private func resetSession() {
         isConnected = false
         sid = ""
         gsessionid = ""
@@ -188,20 +197,9 @@ public actor LoungeClient {
                 activeStreamTask = nil
                 if Task.isCancelled { break }
 
-                let isAuthOrSessionDead: Bool
-                if let gwError = error as? NetworkGatewayError,
-                   case .httpError(let code) = gwError,
-                   (code == 400 || code == 401 || code == 404 || code == 410) {
-                    isAuthOrSessionDead = true
-                } else {
-                    isAuthOrSessionDead = false
-                }
-
-                if isAuthOrSessionDead {
+                if case NetworkGatewayError.httpError(let code) = error, Self.sessionDeadStatuses.contains(code) {
                     AppLog.warning(Self.logCategory, "Session terminated by server (\(error.localizedDescription)); clearing sid/gsessionid")
-                    isConnected = false
-                    sid = ""
-                    gsessionid = ""
+                    resetSession()
                 }
 
                 failureCount += 1
@@ -217,17 +215,14 @@ public actor LoungeClient {
         }
     }
 
-    public func isScreenAvailable() async -> Bool? {
+    /// Logs whether the TV is reachable before binding; purely diagnostic.
+    private func isScreenAvailable() async -> Bool? {
         guard let creds = currentCredentials,
               let url = URL(string: "\(Self.apiBase)/pairing/get_screen_availability") else {
             return nil
         }
 
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.httpBody = formEncode(["lounge_token": creds.loungeToken]).data(using: .utf8)
-
+        let request = URLRequest.formPost(url, ["lounge_token": creds.loungeToken])
         do {
             let (data, response) = try await gateway.request(request)
             guard response.statusCode == 200,
@@ -261,9 +256,8 @@ public actor LoungeClient {
         _ = await isScreenAvailable()
 
         var (status, body) = try await sendBindConnect(creds: creds)
-        if status == 401 || status == 410 {
-            let errBody = String(data: body.prefix(250), encoding: .utf8) ?? "<binary>"
-            AppLog.warning(Self.logCategory, "Bind connect returned HTTP \(status): \(errBody). Refreshing lounge token...")
+        if Self.tokenExpiredStatuses.contains(status) {
+            AppLog.warning(Self.logCategory, "Bind connect returned HTTP \(status): \(Self.preview(body)). Refreshing lounge token...")
             if let refreshed = try? await pairingService.refreshLoungeToken(screenId: creds.screenId) {
                 self.currentCredentials = refreshed
                 (status, body) = try await sendBindConnect(creds: refreshed)
@@ -271,22 +265,16 @@ public actor LoungeClient {
         }
 
         guard status == 200 else {
-            let errBody = String(data: body.prefix(250), encoding: .utf8) ?? "<binary>"
-            AppLog.error(Self.logCategory, "Bind connect failed HTTP \(status): \(errBody)")
+            AppLog.error(Self.logCategory, "Bind connect failed HTTP \(status): \(Self.preview(body))")
             throw NetworkGatewayError.httpError(statusCode: status)
         }
 
-        let parser = ChunkParser()
-        let events = parser.push(body)
+        let events = ChunkParser().push(body)
         AppLog.info(Self.logCategory, "Bind connect HTTP 200: parsed \(events.count) initial event(s)")
-        for (eventAid, event) in events {
-            aid = eventAid
-            processEvent(event)
-        }
+        process(events)
 
         guard !sid.isEmpty && !gsessionid.isEmpty else {
-            let preview = String(data: body.prefix(300), encoding: .utf8) ?? "<binary>"
-            AppLog.error(Self.logCategory, "Bind connect missing SID/gsessionid (sid=\(AppLog.tokenSummary(sid)), gsession=\(AppLog.tokenSummary(gsessionid))). Body preview: \(preview)")
+            AppLog.error(Self.logCategory, "Bind connect missing SID/gsessionid (sid=\(AppLog.tokenSummary(sid)), gsession=\(AppLog.tokenSummary(gsessionid))). Body preview: \(Self.preview(body))")
             throw NetworkGatewayError.invalidResponse
         }
 
@@ -299,10 +287,6 @@ public actor LoungeClient {
         guard let url = URL(string: "\(Self.apiBase)/bc/bind?RID=1&VER=8&CVER=1&auth_failure_option=send_error") else {
             throw NetworkGatewayError.invalidURL
         }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
 
         let devName = currentDeviceName()
 
@@ -327,8 +311,7 @@ public actor LoungeClient {
         ]
 
         AppLog.info(Self.logCategory, "Sending bind connect POST (app=\(Self.clientApp), deviceName=\(devName))")
-        request.httpBody = formEncode(params).data(using: .utf8)
-        let (data, response) = try await gateway.request(request)
+        let (data, response) = try await gateway.request(.formPost(url, params))
         return (response.statusCode, data)
     }
 
@@ -337,39 +320,18 @@ public actor LoungeClient {
             return
         }
 
-        let devName = currentDeviceName()
-
-        var components = URLComponents(string: "\(Self.apiBase)/bc/bind")
-        components?.queryItems = [
+        let url = try bindURL(creds: creds, extra: [
             URLQueryItem(name: "RID", value: "rpc"),
             URLQueryItem(name: "CI", value: "0"),
-            URLQueryItem(name: "TYPE", value: "xmlhttp"),
-            URLQueryItem(name: "name", value: devName),
-            URLQueryItem(name: "loungeIdToken", value: creds.loungeToken),
-            URLQueryItem(name: "SID", value: sid),
-            URLQueryItem(name: "AID", value: "\(aid)"),
-            URLQueryItem(name: "gsessionid", value: gsessionid),
-            URLQueryItem(name: "device", value: "REMOTE_CONTROL"),
-            URLQueryItem(name: "app", value: Self.clientApp),
-            URLQueryItem(name: "VER", value: "8"),
-            URLQueryItem(name: "v", value: "2")
-        ]
-
-        guard let url = components?.url else {
-            throw NetworkGatewayError.invalidURL
-        }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
+            URLQueryItem(name: "TYPE", value: "xmlhttp")
+        ])
 
         AppLog.debug(Self.logCategory, "Opening long-poll GET stream (aid=\(aid))")
-        let (bytes, response) = try await gateway.bytes(for: request)
+        let (bytes, response) = try await gateway.bytes(for: URLRequest(url: url))
 
-        if response.statusCode == 400 || response.statusCode == 401 || response.statusCode == 404 || response.statusCode == 410 {
+        if Self.sessionDeadStatuses.contains(response.statusCode) {
             AppLog.warning(Self.logCategory, "Long-poll GET rejected with HTTP \(response.statusCode)")
-            sid = ""
-            gsessionid = ""
-            isConnected = false
+            resetSession()
             throw NetworkGatewayError.httpError(statusCode: response.statusCode)
         }
 
@@ -392,12 +354,17 @@ public actor LoungeClient {
 
                 if !parsedEvents.isEmpty {
                     lastEventTime = Date()
-                    for (eventAid, event) in parsedEvents {
-                        aid = eventAid
-                        processEvent(event)
-                    }
+                    process(parsedEvents)
                 }
             }
+        }
+    }
+
+    /// Handles events in order, tracking the latest event id (AID) for the next request.
+    private func process(_ events: [(Int, LoungeEvent)]) {
+        for (eventAid, event) in events {
+            aid = eventAid
+            processEvent(event)
         }
     }
 
@@ -428,15 +395,11 @@ public actor LoungeClient {
             }
         case .playbackSpeedChanged(let speed):
             AppLog.info(Self.logCategory, "Event: onPlaybackSpeedChanged speed=\(speed)")
-        case .loungeStatus(let online, let name):
-            AppLog.info(Self.logCategory, "Event: loungeStatus online=\(online) screenName=\(name ?? "nil")")
         case .screenDisconnected(let reason):
             AppLog.warning(Self.logCategory, "Event: loungeScreenDisconnected reason=\(reason ?? "nil")")
-            self.sid = ""
-            self.gsessionid = ""
-            self.isConnected = false
-        case .noop:
-            break
+            resetSession()
+        case .loungeStatus, .noop:
+            break   // loungeStatus is logged in detail by ChunkParser
         case .other(let name):
             AppLog.debug(Self.logCategory, "Event: other(\(name))")
         }
@@ -455,33 +418,17 @@ public actor LoungeClient {
         guard let creds = currentCredentials, isSessionConnected() else { return }
 
         rid += 1
-        var components = URLComponents(string: "\(Self.apiBase)/bc/bind")
-        components?.queryItems = [
+        guard let url = try? bindURL(creds: creds, extra: [
             URLQueryItem(name: "RID", value: "\(rid)"),
             URLQueryItem(name: "CVER", value: "1"),
-            URLQueryItem(name: "SID", value: sid),
-            URLQueryItem(name: "AID", value: "\(aid)"),
-            URLQueryItem(name: "gsessionid", value: gsessionid),
-            URLQueryItem(name: "device", value: "REMOTE_CONTROL"),
-            URLQueryItem(name: "app", value: Self.clientApp),
-            URLQueryItem(name: "name", value: currentDeviceName()),
-            URLQueryItem(name: "loungeIdToken", value: creds.loungeToken),
-            URLQueryItem(name: "VER", value: "8"),
-            URLQueryItem(name: "v", value: "2"),
             URLQueryItem(name: "auth_failure_option", value: "send_error")
-        ]
+        ]) else { return }
 
-        guard let url = components?.url else { return }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.httpBody = formEncode([
+        let request = URLRequest.formPost(url, [
             "ui": "",
             "TYPE": "terminate",
             "clientDisconnectReason": "MDX_SESSION_DISCONNECT_REASON_DISCONNECTED_BY_USER"
-        ]).data(using: .utf8)
-
+        ])
         do {
             let (_, response) = try await gateway.request(request)
             AppLog.info(Self.logCategory, "Sent terminate disconnect -> HTTP \(response.statusCode)")
@@ -497,14 +444,11 @@ public actor LoungeClient {
         }
 
         var (status, body) = try await executeCommandRequest(name: name, params: params)
-        if status == 400 || status == 401 || status == 404 || status == 410 {
-            let errPreview = String(data: body.prefix(200), encoding: .utf8) ?? "<binary>"
-            AppLog.warning(Self.logCategory, "Command '\(name)' returned HTTP \(status) (\(errPreview)); resetting session and retrying once")
-            sid = ""
-            gsessionid = ""
-            isConnected = false
+        if Self.sessionDeadStatuses.contains(status) {
+            AppLog.warning(Self.logCategory, "Command '\(name)' returned HTTP \(status) (\(Self.preview(body))); resetting session and retrying once")
+            resetSession()
 
-            if (status == 401 || status == 410), let creds = currentCredentials {
+            if Self.tokenExpiredStatuses.contains(status), let creds = currentCredentials {
                 if let refreshed = try? await pairingService.refreshLoungeToken(screenId: creds.screenId) {
                     self.currentCredentials = refreshed
                 }
@@ -515,8 +459,7 @@ public actor LoungeClient {
         }
 
         guard status == 200 else {
-            let errPreview = String(data: body.prefix(200), encoding: .utf8) ?? "<binary>"
-            AppLog.error(Self.logCategory, "Command '\(name)' failed after retry with HTTP \(status): \(errPreview)")
+            AppLog.error(Self.logCategory, "Command '\(name)' failed after retry with HTTP \(status): \(Self.preview(body))")
             throw NetworkGatewayError.httpError(statusCode: status)
         }
 
@@ -528,31 +471,11 @@ public actor LoungeClient {
             throw PairingError.screenNotFound
         }
 
-        let devName = currentDeviceName()
-
         rid += 1
-        var components = URLComponents(string: "\(Self.apiBase)/bc/bind")
-        components?.queryItems = [
+        let url = try bindURL(creds: creds, extra: [
             URLQueryItem(name: "RID", value: "\(rid)"),
-            URLQueryItem(name: "CVER", value: "1"),
-            URLQueryItem(name: "SID", value: sid),
-            URLQueryItem(name: "AID", value: "\(aid)"),
-            URLQueryItem(name: "gsessionid", value: gsessionid),
-            URLQueryItem(name: "device", value: "REMOTE_CONTROL"),
-            URLQueryItem(name: "app", value: Self.clientApp),
-            URLQueryItem(name: "name", value: devName),
-            URLQueryItem(name: "loungeIdToken", value: creds.loungeToken),
-            URLQueryItem(name: "VER", value: "8"),
-            URLQueryItem(name: "v", value: "2")
-        ]
-
-        guard let url = components?.url else {
-            throw NetworkGatewayError.invalidURL
-        }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+            URLQueryItem(name: "CVER", value: "1")
+        ])
 
         var bodyParams: [String: String] = [
             "count": "1",
@@ -566,8 +489,7 @@ public actor LoungeClient {
         }
 
         AppLog.debug(Self.logCategory, "POST command '\(name)' (RID=\(rid), ofs=\(ofs - 1), params=\(params))")
-        request.httpBody = formEncode(bodyParams).data(using: .utf8)
-        let (data, response) = try await gateway.request(request)
+        let (data, response) = try await gateway.request(.formPost(url, bodyParams))
         return (response.statusCode, data)
     }
 
@@ -605,32 +527,16 @@ public actor LoungeClient {
     }
 
     public func setMuted(_ muted: Bool) async throws {
-        // TV receivers (Apple TV / iSponsorBlockTV / yt-cast-receiver) expect setVolume with both volume and muted
-        let vol = max(1, lastKnownVolume)
-        try await sendCommand(name: "setVolume", params: [
-            "volume": "\(vol)",
-            "muted": muted ? "true" : "false"
-        ])
+        // TV receivers expect setVolume with both volume and muted, and ignore a volume of 0.
+        try await setVolume(volume: max(1, lastKnownVolume), muted: muted)
     }
 
     public func setPlaylist(videoId: String) async throws {
-        try await sendCommand(name: "setPlaylist", params: [
-            "videoId": videoId
-        ])
-    }
-
-    public func addVideo(videoId: String) async throws {
-        try await sendCommand(name: "addVideo", params: [
-            "videoId": videoId
-        ])
+        try await sendCommand(name: "setPlaylist", params: ["videoId": videoId])
     }
 
     public func skipAd() async throws {
         try await sendCommand(name: "skipAd")
-    }
-
-    public func getNowPlaying() async throws {
-        try await sendCommand(name: "getNowPlaying")
     }
 
     private func currentDeviceName() -> String {
@@ -638,9 +544,40 @@ public actor LoungeClient {
         return configured.isEmpty ? (Host.current().localizedName ?? "Mac") : configured
     }
 
-    private func formEncode(_ params: [String: String]) -> String {
-        var components = URLComponents()
-        components.queryItems = params.map { URLQueryItem(name: $0.key, value: $0.value) }
-        return components.percentEncodedQuery ?? ""
+    /// `bc/bind` URL with the session parameters every request after connecting carries.
+    private func bindURL(creds: LoungeCredentials, extra: [URLQueryItem]) throws -> URL {
+        var components = URLComponents(string: "\(Self.apiBase)/bc/bind")
+        components?.queryItems = extra + [
+            URLQueryItem(name: "SID", value: sid),
+            URLQueryItem(name: "AID", value: "\(aid)"),
+            URLQueryItem(name: "gsessionid", value: gsessionid),
+            URLQueryItem(name: "device", value: "REMOTE_CONTROL"),
+            URLQueryItem(name: "app", value: Self.clientApp),
+            URLQueryItem(name: "name", value: currentDeviceName()),
+            URLQueryItem(name: "loungeIdToken", value: creds.loungeToken),
+            URLQueryItem(name: "VER", value: "8"),
+            URLQueryItem(name: "v", value: "2")
+        ]
+        guard let url = components?.url else { throw NetworkGatewayError.invalidURL }
+        return url
+    }
+
+    /// Start of a response body for logs.
+    private static func preview(_ body: Data) -> String {
+        String(data: body.prefix(250), encoding: .utf8) ?? "<binary>"
+    }
+}
+
+extension LoungeClient {
+    /// Sends a command without waiting for it; failures are logged under `description`.
+    /// Use for UI actions where there's nothing to do with an error but record it.
+    nonisolated func fire(_ description: String, _ command: @escaping @Sendable (LoungeClient) async throws -> Void) {
+        Task {
+            do {
+                try await command(self)
+            } catch {
+                AppLog.error("LoungeClient", "\(description) failed: \(error.localizedDescription)")
+            }
+        }
     }
 }

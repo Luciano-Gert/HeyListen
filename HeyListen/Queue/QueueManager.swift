@@ -47,8 +47,7 @@ public final class QueueManager {
     private func recordPlayed(_ item: QueueItem) {
         guard isHistoryEnabled() else { return }
         history.removeAll { $0.videoId == item.videoId }
-        history.insert(QueueItem(videoId: item.videoId, title: item.title, channelTitle: item.channelTitle,
-                                 durationText: item.durationText, thumbnailURL: item.thumbnailURL), at: 0)
+        history.insert(item.copy(), at: 0)
         if history.count > Self.historyLimit { history.removeLast(history.count - Self.historyLimit) }
         saveHistory()
     }
@@ -73,38 +72,36 @@ public final class QueueManager {
     }
 
     public func playNow(item: QueueItem) {
-        AppLog.info(Self.logCategory, "Play now triggered for videoId=\(item.videoId) title=\(item.title)")
+        AppLog.info(Self.logCategory, "Play now triggered for videoId=\(item.videoId)")
         onPlayVideo?(item)
         recordPlayed(item)
         requestedVideoId = item.videoId
         lastPlayCommandAt = Date()
-        Task {
-            do {
-                try await loungeClient.setPlaylist(videoId: item.videoId)
-            } catch {
-                AppLog.error(Self.logCategory, "playNow failed for videoId=\(item.videoId): \(error.localizedDescription)")
-            }
-        }
+        let videoId = item.videoId
+        loungeClient.fire("playNow(\(videoId))") { try await $0.setPlaylist(videoId: videoId) }
     }
 
-    public func addToQueue(item: QueueItem, isCurrentlyPlaying: Bool) {
-        if !isCurrentlyPlaying {
-            playNow(item: item)
-            return
-        }
+    /// Plays the first queued video. Returns false when the queue is empty.
+    @discardableResult
+    private func playQueueHead(because reason: String) -> Bool {
+        guard !queue.isEmpty else { return false }
+        let nextItem = queue.removeFirst()
+        AppLog.info(Self.logCategory, "\(reason); playing queued videoId=\(nextItem.videoId)")
+        playNow(item: nextItem)
+        return true
+    }
 
-        // YouTube TV Lounge receivers implement setPlaylist / updatePlaylist (with listId + videoIds),
-        // not a standalone addVideo command; append to the authoritative local queue.
+    /// Adds to the end of Up Next, or plays right away when nothing is playing.
+    /// TV receivers have no "add to queue" command over the Lounge API, so the queue lives here.
+    public func addToQueue(item: QueueItem, isCurrentlyPlaying: Bool) {
+        guard isCurrentlyPlaying else { return playNow(item: item) }
         AppLog.info(Self.logCategory, "Appended video to local queue (count=\(queue.count + 1)): videoId=\(item.videoId)")
         queue.append(item)
     }
 
+    /// Adds to the front of Up Next, or plays right away when nothing is playing.
     public func playNext(item: QueueItem, isCurrentlyPlaying: Bool) {
-        if !isCurrentlyPlaying {
-            playNow(item: item)
-            return
-        }
-
+        guard isCurrentlyPlaying else { return playNow(item: item) }
         AppLog.info(Self.logCategory, "Inserted video at front of upcoming queue: videoId=\(item.videoId)")
         queue.insert(item, at: 0)
     }
@@ -114,20 +111,9 @@ public final class QueueManager {
     }
 
     public func next() {
-        if !queue.isEmpty {
-            let nextItem = queue.removeFirst()
-            AppLog.info(Self.logCategory, "Advancing to next local queued video: videoId=\(nextItem.videoId)")
-            playNow(item: nextItem)
-        } else {
-            AppLog.info(Self.logCategory, "Local queue empty; sending native Lounge next command")
-            Task {
-                do {
-                    try await loungeClient.next()
-                } catch {
-                    AppLog.error(Self.logCategory, "next() command failed: \(error.localizedDescription)")
-                }
-            }
-        }
+        guard !playQueueHead(because: "Next pressed") else { return }
+        AppLog.info(Self.logCategory, "Local queue empty; sending native Lounge next command")
+        loungeClient.fire("next") { try await $0.next() }
     }
 
     public func clearQueue() {
@@ -169,21 +155,14 @@ public final class QueueManager {
         let sinceCommand = lastPlayCommandAt.map { now.timeIntervalSince($0) } ?? .infinity
         AppLog.info(Self.logCategory, "TV switched \(previousVideoId) -> \(newVideoId) (queue=\(queue.count), autoplayPick=\(isAutoplayPick), nearEnd=\(previousWasNearEnd), requested=\(requestedVideoId ?? "nil"), sinceCommand=\(String(format: "%.1f", sinceCommand))s)")
 
-        guard newVideoId != requestedVideoId else { return }
-        guard sinceCommand >= Self.commandGracePeriod else { return }
-        guard !queue.isEmpty else { return }
-        guard isAutoplayPick || previousWasNearEnd else { return }
-
-        let nextItem = queue.removeFirst()
-        AppLog.info(Self.logCategory, "TV autoplayed videoId=\(newVideoId); overriding with queued videoId=\(nextItem.videoId)")
-        playNow(item: nextItem)
+        guard newVideoId != requestedVideoId,
+              sinceCommand >= Self.commandGracePeriod,
+              isAutoplayPick || previousWasNearEnd else { return }
+        playQueueHead(because: "TV autoplayed videoId=\(newVideoId), overriding")
     }
 
     public func handleVideoPlaybackEnded() {
-        guard !queue.isEmpty else { return }
         if let last = lastPlayCommandAt, Date().timeIntervalSince(last) < Self.commandGracePeriod { return }
-        let nextItem = queue.removeFirst()
-        AppLog.info(Self.logCategory, "Current video ended; auto-playing queued videoId=\(nextItem.videoId)")
-        playNow(item: nextItem)
+        playQueueHead(because: "Current video ended")
     }
 }

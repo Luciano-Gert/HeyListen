@@ -7,7 +7,6 @@ public struct ResultRowView: View {
     public let onPlayNext: () -> Void
     public let onAddToQueue: () -> Void
 
-    @State private var thumbnailImage: NSImage?
     @State private var isHovering: Bool = false
     @State private var confirmedAction: ConfirmedAction?
     @State private var confirmTask: Task<Void, Never>?
@@ -62,37 +61,13 @@ public struct ResultRowView: View {
             .opacity(isHovering || confirmedAction != nil ? 1 : 0.55)
         }
         .padding(.horizontal, 12)
-        .background(isHovering ? Color.secondary.opacity(0.06) : Color.clear)
-        .contentShape(Rectangle())
-        .onHover { h in
-            withAnimation(.easeInOut(duration: 0.1)) { isHovering = h }
-        }
-        .task {
-            if let url = result.thumbnailURL {
-                thumbnailImage = await NetworkGateway.shared.loadImage(from: url)
-            }
-        }
+        .hoverableRow($isHovering)
     }
 
     private var thumbnail: some View {
         ZStack(alignment: .bottomTrailing) {
-            Group {
-                if let image = thumbnailImage {
-                    Image(nsImage: image)
-                        .resizable()
-                        .aspectRatio(16 / 9, contentMode: .fill)
-                } else {
-                    Rectangle()
-                        .fill(Color.secondary.opacity(0.12))
-                        .overlay {
-                            Image(systemName: "play.rectangle")
-                                .foregroundColor(.secondary.opacity(0.5))
-                                .font(.system(size: 14))
-                        }
-                }
-            }
-            .frame(width: 80, height: 45)
-            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+            VideoThumbnail(url: result.thumbnailURL, width: 80, height: 45, cornerRadius: 5,
+                           placeholderSymbol: "play.rectangle")
 
             if !result.durationText.isEmpty {
                 Text(result.durationText)

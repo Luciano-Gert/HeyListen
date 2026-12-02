@@ -1,13 +1,11 @@
 import Foundation
 import ServiceManagement
-import os
 
 @Observable
 public final class AppPreferences: @unchecked Sendable {
     public static let shared = AppPreferences()
 
     private let defaults = UserDefaults.standard
-    private static let logger = Logger(subsystem: "com.luciano.HeyListen", category: "AppPreferences")
 
     private enum Keys {
         static let isSponsorBlockEnabled = "isSponsorBlockEnabled"
@@ -32,6 +30,8 @@ public final class AppPreferences: @unchecked Sendable {
         ("exclusive_access", "Exclusive Access"),
         ("hook", "Hook / Greetings")
     ]
+
+    private static let defaultSkipCategories = ["sponsor", "selfpromo", "music_offtopic", "intro", "outro", "interaction", "preview"]
 
     public var isSponsorBlockEnabled: Bool {
         didSet { defaults.set(isSponsorBlockEnabled, forKey: Keys.isSponsorBlockEnabled) }
@@ -82,59 +82,30 @@ public final class AppPreferences: @unchecked Sendable {
                     }
                 }
             } catch {
-                Self.logger.error("Failed to update launch at login: \(error.localizedDescription, privacy: .public)")
+                AppLog.error("AppPreferences", "Failed to update launch at login: \(error.localizedDescription)")
             }
         }
     }
 
     private init() {
-        if defaults.object(forKey: Keys.isSponsorBlockEnabled) == nil {
-            self.isSponsorBlockEnabled = true
-        } else {
-            self.isSponsorBlockEnabled = defaults.bool(forKey: Keys.isSponsorBlockEnabled)
+        let saved = defaults
+        func stored<T>(_ key: String, default value: T) -> T {
+            saved.object(forKey: key) as? T ?? value
         }
+        isSponsorBlockEnabled = stored(Keys.isSponsorBlockEnabled, default: true)
+        skipCategories = Set(stored(Keys.skipCategories, default: Self.defaultSkipCategories))
+        skipOffset = stored(Keys.skipOffset, default: 0.0)
+        minimumSkipLength = stored(Keys.minimumSkipLength, default: 1.0)
+        muteAds = stored(Keys.muteAds, default: true)
+        skipAds = stored(Keys.skipAds, default: true)
+        keepPlayedHistory = stored(Keys.keepPlayedHistory, default: true)
 
-        if let savedCategories = defaults.stringArray(forKey: Keys.skipCategories) {
-            self.skipCategories = Set(savedCategories)
+        // Older versions defaulted the remote name to the app's name; use the Mac's name instead.
+        let legacyNames: Set<String> = ["LoungeBar", "Hey Listen", "HeyListen", "HeyListen!"]
+        if let savedName = defaults.string(forKey: Keys.deviceName), !savedName.isEmpty, !legacyNames.contains(savedName) {
+            deviceName = savedName
         } else {
-            self.skipCategories = ["sponsor", "selfpromo", "music_offtopic", "intro", "outro", "interaction", "preview"]
-        }
-
-        if defaults.object(forKey: Keys.skipOffset) == nil {
-            self.skipOffset = 0.0
-        } else {
-            self.skipOffset = defaults.double(forKey: Keys.skipOffset)
-        }
-
-        if defaults.object(forKey: Keys.minimumSkipLength) == nil {
-            self.minimumSkipLength = 1.0
-        } else {
-            self.minimumSkipLength = defaults.double(forKey: Keys.minimumSkipLength)
-        }
-
-        if defaults.object(forKey: Keys.muteAds) == nil {
-            self.muteAds = true
-        } else {
-            self.muteAds = defaults.bool(forKey: Keys.muteAds)
-        }
-
-        if defaults.object(forKey: Keys.skipAds) == nil {
-            self.skipAds = true
-        } else {
-            self.skipAds = defaults.bool(forKey: Keys.skipAds)
-        }
-
-        if defaults.object(forKey: Keys.keepPlayedHistory) == nil {
-            self.keepPlayedHistory = true
-        } else {
-            self.keepPlayedHistory = defaults.bool(forKey: Keys.keepPlayedHistory)
-        }
-
-        let systemName = Host.current().localizedName ?? "Mac"
-        if let savedName = defaults.string(forKey: Keys.deviceName), !savedName.isEmpty, !["LoungeBar", "Hey Listen", "HeyListen", "HeyListen!"].contains(savedName) {
-            self.deviceName = savedName
-        } else {
-            self.deviceName = systemName
+            deviceName = Host.current().localizedName ?? "Mac"
         }
     }
 }

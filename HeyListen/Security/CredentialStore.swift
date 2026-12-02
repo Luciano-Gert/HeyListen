@@ -10,7 +10,7 @@ public struct LoungeCredentials: Codable, Equatable, Sendable {
         screenId: String,
         loungeToken: String,
         deviceName: String?,
-        deviceId: String = UUID().uuidString
+        deviceId: String = LoungeCredentials.newDeviceId()
     ) {
         self.screenId = screenId
         self.loungeToken = loungeToken
@@ -18,19 +18,18 @@ public struct LoungeCredentials: Codable, Equatable, Sendable {
         self.deviceId = deviceId
     }
 
-    enum CodingKeys: String, CodingKey {
-        case screenId
-        case loungeToken
-        case deviceName
-        case deviceId
+    /// A random id for this remote, sent to the TV as the device `id`.
+    public static func newDeviceId() -> String {
+        UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
     }
 
+    /// Credentials saved by older versions may lack `deviceId`.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.screenId = try container.decode(String.self, forKey: .screenId)
         self.loungeToken = try container.decode(String.self, forKey: .loungeToken)
         self.deviceName = try container.decodeIfPresent(String.self, forKey: .deviceName)
-        self.deviceId = try container.decodeIfPresent(String.self, forKey: .deviceId) ?? UUID().uuidString
+        self.deviceId = try container.decodeIfPresent(String.self, forKey: .deviceId) ?? Self.newDeviceId()
     }
 }
 

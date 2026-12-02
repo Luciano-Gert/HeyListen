@@ -81,6 +81,10 @@ public final class AppLog: Sendable {
         try? FileManager.default.removeItem(at: rotatedLogFileURL)
     }
 
+    private static let isRunningTests: Bool =
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+            || NSClassFromString("XCTestCase") != nil
+
     private func ensureDirectoryExists() {
         try? FileManager.default.createDirectory(
             at: Self.logDirectoryURL,
@@ -100,6 +104,9 @@ public final class AppLog: Sendable {
         case .error:
             osLogger.error("\(message, privacy: .public)")
         }
+
+        // Unit tests run inside the real app; keep their messages out of the user's log file.
+        guard !Self.isRunningTests else { return }
 
         lock.lock()
         defer { lock.unlock() }

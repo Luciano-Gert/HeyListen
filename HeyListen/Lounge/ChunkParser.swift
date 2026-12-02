@@ -6,10 +6,6 @@ public final class ChunkParser: @unchecked Sendable {
 
     public init() {}
 
-    public func reset() {
-        buffer.removeAll(keepingCapacity: false)
-    }
-
     public func push(_ data: Data) -> [(Int, LoungeEvent)] {
         buffer.append(data)
         var results: [(Int, LoungeEvent)] = []
@@ -110,38 +106,28 @@ public final class ChunkParser: @unchecked Sendable {
             guard let dict = args.first as? [String: Any] else {
                 return .other(name: type)
             }
-            let videoId = dict["videoId"] as? String ?? ""
-            let listId = dict["listId"] as? String ?? ""
-            let currentTime = parseDouble(dict["currentTime"]) ?? 0.0
-            let duration = parseDouble(dict["duration"]) ?? 0.0
-            let stateRaw = parseInt(dict["state"]) ?? PlaybackStatus.unstarted.rawValue
-            let state = PlaybackStatus(rawValue: stateRaw) ?? .unstarted
+            let playback = parsePlayback(dict)
             return .nowPlaying(NowPlayingData(
-                videoId: videoId,
-                listId: listId,
-                currentTime: currentTime,
-                duration: duration,
-                state: state
+                videoId: dict["videoId"] as? String ?? "",
+                listId: dict["listId"] as? String ?? "",
+                currentTime: playback.currentTime,
+                duration: playback.duration,
+                state: playback.state
             ))
 
         case "onStateChange":
             guard let dict = args.first as? [String: Any] else {
                 return .other(name: type)
             }
-            let currentTime = parseDouble(dict["currentTime"]) ?? 0.0
-            let duration = parseDouble(dict["duration"]) ?? 0.0
-            let stateRaw = parseInt(dict["state"]) ?? PlaybackStatus.unstarted.rawValue
-            let state = PlaybackStatus(rawValue: stateRaw) ?? .unstarted
-            return .stateChange(currentTime: currentTime, duration: duration, state: state)
+            let playback = parsePlayback(dict)
+            return .stateChange(currentTime: playback.currentTime, duration: playback.duration, state: playback.state)
 
         case "onVolumeChanged":
             guard let dict = args.first as? [String: Any] else {
                 return .other(name: type)
             }
             let volume = parseInt(dict["volume"]) ?? 100
-            let mutedStr = dict["muted"] as? String ?? "false"
-            let mutedBool = (dict["muted"] as? Bool) ?? (mutedStr == "true")
-            return .volumeChanged(VolumeData(volume: volume, muted: mutedBool))
+            return .volumeChanged(VolumeData(volume: volume, muted: parseBool(dict["muted"])))
 
         case "onAdStateChange":
             guard let dict = args.first as? [String: Any] else {
@@ -149,16 +135,15 @@ public final class ChunkParser: @unchecked Sendable {
             }
             let adState = dict["adState"] as? String ?? (parseInt(dict["adState"]).map(String.init) ?? "")
             let currentTime = parseDouble(dict["currentTime"]) ?? 0.0
-            let isSkipEnabled = (dict["isSkipEnabled"] as? String) == "true" || (dict["isSkipEnabled"] as? Bool) == true
-            return .adStateChange(AdStateData(adState: adState, currentTime: currentTime, isSkipEnabled: isSkipEnabled))
+            return .adStateChange(AdStateData(adState: adState, currentTime: currentTime,
+                                              isSkipEnabled: parseBool(dict["isSkipEnabled"])))
 
         case "adPlaying":
             guard let dict = args.first as? [String: Any] else {
                 return .other(name: type)
             }
-            let contentVideoId = dict["contentVideoId"] as? String
-            let isSkipEnabled = (dict["isSkipEnabled"] as? String) == "true" || (dict["isSkipEnabled"] as? Bool) == true
-            return .adPlaying(AdPlayingData(contentVideoId: contentVideoId, isSkipEnabled: isSkipEnabled))
+            return .adPlaying(AdPlayingData(contentVideoId: dict["contentVideoId"] as? String,
+                                            isSkipEnabled: parseBool(dict["isSkipEnabled"])))
 
         case "autoplayUpNext":
             let videoId = (args.first as? [String: Any])?["videoId"] as? String ?? ""
@@ -193,8 +178,7 @@ public final class ChunkParser: @unchecked Sendable {
 
         case "loungeScreenDisconnected":
             let reason = (args.first as? [String: Any])?["reason"] as? String
-            AppLog.warning(Self.logCategory, "loungeScreenDisconnected reason=\(reason ?? "none")")
-            return .screenDisconnected(reason: reason)
+            return .screenDisconnected(reason: reason)   // logged by LoungeClient
 
         case "noop":
             return .noop
@@ -203,6 +187,20 @@ public final class ChunkParser: @unchecked Sendable {
             AppLog.debug(Self.logCategory, "Unhandled Lounge event: \(type)")
             return .other(name: type)
         }
+    }
+
+    /// Position, duration and state, shared by `nowPlaying` and `onStateChange`.
+    private func parsePlayback(_ dict: [String: Any]) -> (currentTime: Double, duration: Double, state: PlaybackStatus) {
+        let stateRaw = parseInt(dict["state"]) ?? PlaybackStatus.unstarted.rawValue
+        return (parseDouble(dict["currentTime"]) ?? 0,
+                parseDouble(dict["duration"]) ?? 0,
+                PlaybackStatus(rawValue: stateRaw) ?? .unstarted)
+    }
+
+    /// TVs send booleans either as JSON booleans or as "true" / "false" strings.
+    private func parseBool(_ value: Any?) -> Bool {
+        if let b = value as? Bool { return b }
+        return (value as? String) == "true"
     }
 
     private func parseDouble(_ value: Any?) -> Double? {

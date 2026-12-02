@@ -28,10 +28,10 @@ public struct PairingView: View {
                     .font(.system(size: 20))
                     .foregroundColor(.secondary)
 
-                Text("Connect to Apple TV")
+                Text("Connect to your TV")
                     .font(.system(size: 14, weight: .semibold))
 
-                Text("On your Apple TV, open YouTube › Settings › Link with TV code.")
+                Text("On your TV, open YouTube › Settings › Link with TV code.")
                     .font(.system(size: 11))
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
@@ -103,7 +103,7 @@ public struct PairingView: View {
     }
 
     private var normalizedCode: String {
-        codeInput.filter(\.isNumber)
+        PairingService.normalizeCode(codeInput)
     }
 
     private func submitPairing() {
@@ -117,15 +117,11 @@ public struct PairingView: View {
         Task {
             do {
                 let credentials = try await pairingService.pairWithCode(code)
-                await MainActor.run {
-                    isPairing = false
-                    onPaired(credentials)
-                }
+                isPairing = false
+                onPaired(credentials)
             } catch {
-                await MainActor.run {
-                    isPairing = false
-                    errorMessage = error.localizedDescription
-                }
+                isPairing = false
+                errorMessage = error.localizedDescription
             }
         }
     }

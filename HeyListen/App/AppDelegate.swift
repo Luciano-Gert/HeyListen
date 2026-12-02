@@ -104,26 +104,24 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openPopoverFromMenu() {
-        guard let button = statusItem?.button, let popover = popover else { return }
-        if !popover.isShown {
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            NSApp.activate(ignoringOtherApps: true)
-        }
+        showPopover()
     }
 
     @objc private func quitApp() {
-        AppLog.info("AppDelegate", "Quit selected from status bar menu")
-        NSApp.terminate(nil)
+        NSApp.quit(from: "status bar menu")
     }
 
-    @objc private func togglePopover() {
-        guard let button = statusItem?.button, let popover = popover else { return }
-
-        if popover.isShown {
-            popover.performClose(nil)
+    private func togglePopover() {
+        if popover?.isShown == true {
+            popover?.performClose(nil)
         } else {
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            NSApp.activate(ignoringOtherApps: true)
+            showPopover()
         }
+    }
+
+    private func showPopover() {
+        guard let button = statusItem?.button, let popover, !popover.isShown else { return }
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        NSApp.activate(ignoringOtherApps: true)
     }
 }

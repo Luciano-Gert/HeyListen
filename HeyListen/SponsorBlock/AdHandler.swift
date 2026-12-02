@@ -30,37 +30,70 @@ public actor AdHandler {
         }
     }
 
-    public func handleAdStateChange(adState: String, currentTime: Double, isSkipEnabled: Bool) async {
-        let isAdEnding = (adState == "0" || adState == "1082") && currentTime != 0.0
+    public func handleAdStateChange(_ ad: AdStateData) async {
+        if ad.isAdEnding {
+            AppLog.info(Self.logCategory, "Ad state indicates ad ended (adState=\(ad.adState))")
+            await handleAdEnded()
+        } else {
+            await handleAdShowing(isSkipEnabled: ad.isSkipEnabled, source: "onAdStateChange")
+        }
+    }
 
-        if isAdEnding {
-            AppLog.info(Self.logCategory, "Ad state indicates ad ended (adState=\(adState))")
-            await handleAdEnded()
-        } else if isSkipEnabled && preferences.skipAds {
-            AppLog.info(Self.logCategory, "Ad is skippable; sending skipAd")
-            do {
-                try await loungeClient.skipAd()
-            } catch {
-                AppLog.error(Self.logCategory, "skipAd failed: \(error.localizedDescription)")
-            }
-            await handleAdEnded()
+    public func handleAdPlaying(_ ad: AdPlayingData) async {
+        await handleAdShowing(isSkipEnabled: ad.isSkipEnabled, source: "adPlaying")
+    }
+
+    /// Skip the ad when the TV allows it, otherwise mute it until it ends.
+    ///
+    /// Sending skipAd doesn't restore the volume: the skip can fail, or the TV can ignore it. If the
+    /// ad was muted, the sound comes back only once the TV confirms the ad is over (an ad-ended
+    /// `onAdStateChange` or playback resuming, see `handlePlaybackStateChange`).
+    private func handleAdShowing(isSkipEnabled: Bool, source: String) async {
+        if isSkipEnabled && preferences.skipAds {
+            await trySkip(reason: "\(source) reports the ad is skippable")
         } else if preferences.muteAds {
             await handleAdStarted()
         }
     }
 
-    public func handleAdPlaying(contentVideoId: String?, isSkipEnabled: Bool) async {
-        if isSkipEnabled && preferences.skipAds {
-            AppLog.info(Self.logCategory, "adPlaying is skippable; sending skipAd")
-            do {
-                try await loungeClient.skipAd()
-            } catch {
-                AppLog.error(Self.logCategory, "skipAd failed: \(error.localizedDescription)")
-            }
+    /// For ads detected from the timeline (no ad events from the TV): mute, and try to skip —
+    /// once right away and once after 5.5s, when YouTube usually makes ads skippable.
+    public func handleAdDetected(_ active: Bool) async {
+        guard active else {
             await handleAdEnded()
-        } else if preferences.muteAds {
-            await handleAdStarted()
+            return
         }
+        if preferences.muteAds {
+            await handleAdStarted()
+        } else {
+            isAdPlaying = true
+        }
+        guard preferences.skipAds else { return }
+        await trySkip(reason: "ad detected")
+        try? await Task.sleep(nanoseconds: 5_500_000_000)
+        if isAdPlaying {
+            await trySkip(reason: "ad still playing after 5.5s")
+        }
+    }
+
+    /// Whether HeyListen has muted the TV for an ad and not yet restored it (tests).
+    var isMutedForAd: Bool { wasMutedByAd }
+
+    private func trySkip(reason: String) async {
+        AppLog.info(Self.logCategory, "Trying skipAd (\(reason))")
+        do {
+            try await loungeClient.skipAd()
+        } catch {
+            AppLog.error(Self.logCategory, "skipAd failed: \(error.localizedDescription)")
+        }
+    }
+
+    /// Called when the player stops showing an ad (playback resumed, an ad-ended event or a new
+    /// video). Restores the sound if an ad muted it.
+    public func handleAdNoLongerShowing() async {
+        guard wasMutedByAd else { return }
+        AppLog.info(Self.logCategory, "Ad no longer showing; restoring audio")
+        await handleAdEnded()
     }
 
     public func handlePlaybackStateChange(state: PlaybackStatus) async {

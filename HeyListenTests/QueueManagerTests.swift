@@ -5,7 +5,7 @@ import Foundation
 @MainActor
 struct QueueManagerTests {
     @Test func testQueuePlayNextOrdering() {
-        let client = LoungeClient()
+        let client = LoungeClient.isolatedForTests()
         let manager = QueueManager(loungeClient: client)
 
         let item1 = QueueItem(videoId: "vid1", title: "Video 1", channelTitle: "Channel 1")
@@ -25,7 +25,7 @@ struct QueueManagerTests {
     }
 
     @Test func testAddToQueueWhenIdlePlaysImmediately() {
-        let client = LoungeClient()
+        let client = LoungeClient.isolatedForTests()
         let manager = QueueManager(loungeClient: client)
         var playedVideoId: String?
 
@@ -42,7 +42,7 @@ struct QueueManagerTests {
     }
 
     @Test func testRemoveItemFromQueue() {
-        let client = LoungeClient()
+        let client = LoungeClient.isolatedForTests()
         let manager = QueueManager(loungeClient: client)
 
         let item1 = QueueItem(videoId: "vid1", title: "1", channelTitle: "")
@@ -59,7 +59,7 @@ struct QueueManagerTests {
     }
 
     @Test func testHandleVideoPlaybackEndedAdvancesQueue() {
-        let client = LoungeClient()
+        let client = LoungeClient.isolatedForTests()
         let manager = QueueManager(loungeClient: client)
         var playedVideoId: String?
 
@@ -83,7 +83,7 @@ struct QueueManagerTests {
 @MainActor
 struct QueueManagerAutoplayOverrideTests {
     private func makeManager() -> (QueueManager, () -> [String]) {
-        let manager = QueueManager(loungeClient: LoungeClient())
+        let manager = QueueManager(loungeClient: LoungeClient.isolatedForTests())
         var played: [String] = []
         manager.onPlayVideo = { played.append($0.videoId) }
         return (manager, { played })
@@ -152,7 +152,7 @@ struct QueueManagerAutoplayOverrideTests {
 @MainActor
 struct QueueHistoryTests {
     @Test func playedVideosAreKeptMostRecentFirstWithoutDuplicates() {
-        let manager = QueueManager(loungeClient: LoungeClient(), isHistoryEnabled: { true })
+        let manager = QueueManager(loungeClient: LoungeClient.isolatedForTests(), isHistoryEnabled: { true })
         manager.playNow(item: QueueItem(videoId: "a", title: "A", channelTitle: ""))
         manager.playNow(item: QueueItem(videoId: "b", title: "B", channelTitle: ""))
         manager.playNow(item: QueueItem(videoId: "a", title: "A", channelTitle: ""))
@@ -160,7 +160,7 @@ struct QueueHistoryTests {
     }
 
     @Test func historyDisabledRecordsNothing() {
-        let manager = QueueManager(loungeClient: LoungeClient(), isHistoryEnabled: { false })
+        let manager = QueueManager(loungeClient: LoungeClient.isolatedForTests(), isHistoryEnabled: { false })
         manager.playNow(item: QueueItem(videoId: "a", title: "A", channelTitle: ""))
         #expect(manager.history.isEmpty)
     }
@@ -170,13 +170,13 @@ struct QueueHistoryTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let first = QueueManager(loungeClient: LoungeClient(), isHistoryEnabled: { true }, historyDefaults: defaults)
+        let first = QueueManager(loungeClient: LoungeClient.isolatedForTests(), isHistoryEnabled: { true }, historyDefaults: defaults)
         first.playNow(item: QueueItem(videoId: "a", title: "A", channelTitle: "C"))
 
-        let second = QueueManager(loungeClient: LoungeClient(), isHistoryEnabled: { true }, historyDefaults: defaults)
+        let second = QueueManager(loungeClient: LoungeClient.isolatedForTests(), isHistoryEnabled: { true }, historyDefaults: defaults)
         #expect(second.history.map(\.videoId) == ["a"])
         second.clearHistory()
-        let third = QueueManager(loungeClient: LoungeClient(), isHistoryEnabled: { true }, historyDefaults: defaults)
+        let third = QueueManager(loungeClient: LoungeClient.isolatedForTests(), isHistoryEnabled: { true }, historyDefaults: defaults)
         #expect(third.history.isEmpty)
     }
 }

@@ -7,7 +7,9 @@ public actor SponsorBlockService {
     private static let apiBase = "https://sponsor.ajay.app/api"
 
     private let gateway: NetworkGateway
-    private var cache: [String: [SponsorSegment]] = [:]
+    /// Every skip segment of a video, for all categories. Settings (categories, minimum length) are
+    /// applied on each lookup, so changing them takes effect for videos that are already cached.
+    private var cache: [String: [RawSponsorBlockSegment]] = [:]
 
     public init(gateway: NetworkGateway = .shared) {
         self.gateway = gateway
@@ -28,27 +30,50 @@ public actor SponsorBlockService {
             return []
         }
 
+        let raw: [RawSponsorBlockSegment]
         if let cached = cache[videoId] {
-            AppLog.debug(Self.logCategory, "SponsorBlock cache hit for \(videoId): \(cached.count) segment(s)")
-            return cached
+            AppLog.debug(Self.logCategory, "SponsorBlock cache hit for \(videoId): \(cached.count) raw segment(s)")
+            raw = cached
+        } else {
+            guard let fetched = await fetchSegments(for: videoId) else { return [] }   // not cached: retry next time
+            cache[videoId] = fetched
+            raw = fetched
         }
 
+        let segments = Self.segments(from: raw, categories: categories, minimumSkipLength: minimumSkipLength)
+        AppLog.info(Self.logCategory, "SponsorBlock: \(segments.count) segment(s) to skip for \(videoId)")
+        return segments
+    }
+
+    /// Applies the user's categories and minimum length to a video's segments.
+    nonisolated static func segments(
+        from raw: [RawSponsorBlockSegment],
+        categories: Set<String>,
+        minimumSkipLength: Double
+    ) -> [SponsorSegment] {
+        let selected = raw.filter { $0.category.map(categories.contains) ?? false }
+        return processSegments(selected, minimumSkipLength: minimumSkipLength)
+    }
+
+    /// Seeds the cache without a request (tests).
+    func primeCache(_ raw: [RawSponsorBlockSegment], for videoId: String) {
+        cache[videoId] = raw
+    }
+
+    /// All skip segments of a video, for every category. `[]` when it has none; `nil` when the
+    /// lookup failed (so it isn't cached).
+    private func fetchSegments(for videoId: String) async -> [RawSponsorBlockSegment]? {
         let prefix = Self.hashPrefix(for: videoId)
         guard var components = URLComponents(string: "\(Self.apiBase)/skipSegments/\(prefix)") else {
-            return []
+            return nil
         }
-
-        var queryItems: [URLQueryItem] = [
+        components.queryItems = [
             URLQueryItem(name: "actionType", value: "skip"),
             URLQueryItem(name: "service", value: "youtube")
-        ]
-        for cat in categories {
-            queryItems.append(URLQueryItem(name: "category", value: cat))
-        }
-        components.queryItems = queryItems
+        ] + AppPreferences.availableCategories.map { URLQueryItem(name: "category", value: $0.id) }
 
         guard let url = components.url else {
-            return []
+            return nil
         }
 
         var request = URLRequest(url: url)
@@ -59,37 +84,26 @@ public actor SponsorBlockService {
             let (data, response) = try await gateway.request(request)
             if response.statusCode == 404 {
                 AppLog.info(Self.logCategory, "SponsorBlock: no segments for \(videoId) (prefix=\(prefix), HTTP 404)")
-                cache[videoId] = []
                 return []
             }
             guard response.statusCode == 200 else {
                 AppLog.warning(Self.logCategory, "SponsorBlock lookup returned HTTP \(response.statusCode) for \(videoId)")
-                return []
+                return nil
             }
-
             guard let items = try? JSONDecoder().decode([RawSponsorBlockItem].self, from: data) else {
                 AppLog.warning(Self.logCategory, "SponsorBlock JSON decode failed for prefix=\(prefix)")
-                return []
+                return nil
             }
-
-            guard let matchedVideo = items.first(where: { $0.videoID == videoId }),
-                  let rawSegments = matchedVideo.segments else {
-                AppLog.info(Self.logCategory, "SponsorBlock: 0 matching segments for \(videoId)")
-                cache[videoId] = []
-                return []
-            }
-
-            let processed = processSegments(rawSegments, minimumSkipLength: minimumSkipLength)
-            cache[videoId] = processed
-            AppLog.info(Self.logCategory, "SponsorBlock fetched \(processed.count) segment(s) for \(videoId)")
-            return processed
+            let raw = items.first(where: { $0.videoID == videoId })?.segments ?? []
+            AppLog.info(Self.logCategory, "SponsorBlock fetched \(raw.count) raw segment(s) for \(videoId)")
+            return raw
         } catch {
             AppLog.warning(Self.logCategory, "Failed to fetch SponsorBlock segments: \(error.localizedDescription)")
-            return []
+            return nil
         }
     }
 
-    nonisolated public func processSegments(
+    nonisolated public static func processSegments(
         _ rawSegments: [RawSponsorBlockSegment],
         minimumSkipLength: Double
     ) -> [SponsorSegment] {

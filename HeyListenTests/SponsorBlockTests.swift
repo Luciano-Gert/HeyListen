@@ -18,7 +18,6 @@ struct SponsorBlockTests {
     }
 
     @Test func testSegmentProcessingAndFiltering() {
-        let service = SponsorBlockService()
 
         let rawSegments: [RawSponsorBlockSegment] = [
             // Normal sponsor segment (10s to 30s) -> duration 20s
@@ -31,14 +30,13 @@ struct SponsorBlockTests {
             RawSponsorBlockSegment(category: "sponsor", actionType: "skip", segment: [25.0, 35.0], UUID: "u4", locked: 1)
         ]
 
-        let processed = service.processSegments(rawSegments, minimumSkipLength: 1.0)
+        let processed = SponsorBlockService.processSegments(rawSegments, minimumSkipLength: 1.0)
         #expect(processed.count == 1)
         #expect(processed[0].start == 10.0)
         #expect(processed[0].end == 35.0)
     }
 
     @Test func testCombiningCloseSegments() {
-        let service = SponsorBlockService()
 
         let rawSegments: [RawSponsorBlockSegment] = [
             // Segment 1: 10s to 20s
@@ -47,9 +45,38 @@ struct SponsorBlockTests {
             RawSponsorBlockSegment(category: "sponsor", actionType: "skip", segment: [20.5, 30.0], UUID: "u2", locked: 1)
         ]
 
-        let processed = service.processSegments(rawSegments, minimumSkipLength: 1.0)
+        let processed = SponsorBlockService.processSegments(rawSegments, minimumSkipLength: 1.0)
         #expect(processed.count == 1)
         #expect(processed[0].start == 10.0)
         #expect(processed[0].end == 30.0)
+    }
+}
+
+/// Changing SponsorBlock settings must apply to videos that were already looked up.
+struct SponsorBlockSettingsCacheTests {
+    private static let raw = [
+        RawSponsorBlockSegment(category: "sponsor", actionType: "skip", segment: [10, 40], UUID: "s", locked: 0),
+        RawSponsorBlockSegment(category: "filler", actionType: "skip", segment: [100, 103], UUID: "f", locked: 0)
+    ]
+
+    @Test func categoriesAreAppliedOnEveryLookup() async {
+        let service = SponsorBlockService()
+        await service.primeCache(Self.raw, for: "vid")
+
+        let sponsorOnly = await service.getSegments(for: "vid", categories: ["sponsor"], minimumSkipLength: 1)
+        #expect(sponsorOnly.map(\.uuid) == ["s"])
+
+        // User enables "Filler" afterwards: the cached video now skips it too.
+        let withFiller = await service.getSegments(for: "vid", categories: ["sponsor", "filler"], minimumSkipLength: 1)
+        #expect(withFiller.map(\.uuid) == ["s", "f"])
+    }
+
+    @Test func minimumLengthIsAppliedOnEveryLookup() async {
+        let service = SponsorBlockService()
+        await service.primeCache(Self.raw, for: "vid")
+        let all = await service.getSegments(for: "vid", categories: ["sponsor", "filler"], minimumSkipLength: 1)
+        #expect(all.count == 2)
+        let longOnly = await service.getSegments(for: "vid", categories: ["sponsor", "filler"], minimumSkipLength: 5)
+        #expect(longOnly.map(\.uuid) == ["s"])
     }
 }

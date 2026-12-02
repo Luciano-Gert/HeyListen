@@ -114,3 +114,18 @@ struct NetworkGatewayTests {
         #expect(captureBox.get() != nil)
     }
 }
+
+struct FormEncodingTests {
+    @Test func encodesReservedCharactersAndSortsKeys() {
+        let body = URLRequest.formEncode(["name": "Luciano’s Mac & TV", "a": "1+1=2"])
+        #expect(body == "a=1%2B1%3D2&name=Luciano%E2%80%99s%20Mac%20%26%20TV")
+    }
+
+    @Test func formPostSetsMethodHeaderAndBody() throws {
+        let url = try #require(URL(string: "https://www.youtube.com/api/lounge/pairing/get_screen"))
+        let request = URLRequest.formPost(url, ["pairing_code": "123456789012"])
+        #expect(request.httpMethod == "POST")
+        #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/x-www-form-urlencoded")
+        #expect(request.httpBody == Data("pairing_code=123456789012".utf8))
+    }
+}

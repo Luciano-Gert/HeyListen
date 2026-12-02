@@ -50,23 +50,12 @@ final class LoungeEventRouter {
         case .volumeChanged(let v):
             Task { await adHandler.handleVolumeChange(volume: v.volume, muted: v.muted) }
         case .adStateChange(let ad):
-            Task {
-                await adHandler.handleAdStateChange(
-                    adState: ad.adState,
-                    currentTime: ad.currentTime,
-                    isSkipEnabled: ad.isSkipEnabled
-                )
-            }
+            Task { await adHandler.handleAdStateChange(ad) }
         case .adPlaying(let ad):
             if let nextVid = ad.contentVideoId, !nextVid.isEmpty {
                 prefetchSegments(for: nextVid)
             }
-            Task {
-                await adHandler.handleAdPlaying(
-                    contentVideoId: ad.contentVideoId,
-                    isSkipEnabled: ad.isSkipEnabled
-                )
-            }
+            Task { await adHandler.handleAdPlaying(ad) }
         case .autoplayUpNext(let nextVid):
             queueManager.handleAutoplayUpNext(videoId: nextVid)
             if !nextVid.isEmpty { prefetchSegments(for: nextVid) }

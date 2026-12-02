@@ -46,9 +46,9 @@ public struct MainView: View {
         self.adHandler = ads
         let player = PlayerState()
         let queue = QueueManager(loungeClient: loungeClient, historyDefaults: .standard)
+        let search = SearchService()
         self._playerState = State(initialValue: player)
         self._queueManager = State(initialValue: queue)
-        let search = SearchService()
         self._searchService = State(initialValue: search)
         self._eventRouter = State(initialValue: LoungeEventRouter(
             playerState: player,
@@ -64,14 +64,12 @@ public struct MainView: View {
     /// activity. Used to generate the README screenshots (see HeyListenTests/ScreenshotTests.swift).
     init(previewPlayer: PlayerState, previewQueue: QueueManager, previewSearch: SearchService, showUpNext: Bool,
          onContentSizeChange: ((CGSize) -> Void)? = nil) {
-        let client = LoungeClient()
-        self.init(loungeClient: client, onContentSizeChange: onContentSizeChange)
-        let ads = AdHandler(loungeClient: client, preferences: AppPreferences.shared)
+        self.init(loungeClient: LoungeClient(), onContentSizeChange: onContentSizeChange)
         self._playerState = State(initialValue: previewPlayer)
         self._queueManager = State(initialValue: previewQueue)
         self._searchService = State(initialValue: previewSearch)
         self._eventRouter = State(initialValue: LoungeEventRouter(
-            playerState: previewPlayer, queueManager: previewQueue, adHandler: ads,
+            playerState: previewPlayer, queueManager: previewQueue, adHandler: adHandler,
             sponsorBlockService: .shared, preferences: AppPreferences.shared,
             metadataLookup: { _ in nil }
         ))
@@ -88,20 +86,10 @@ public struct MainView: View {
             if !isPaired {
                 PairingView(
                     pairingService: pairingService,
-                    onQuit: {
-                        AppLog.info("MainView", "Quit tapped from pairing view")
-                        NSApp.terminate(nil)
-                    }
+                    onQuit: { NSApp.quit(from: "pairing view") }
                 ) { credentials in
-                    AppLog.info("MainView", "Pairing completed; configuring event handler and starting LoungeClient")
-                    Task {
-                        await loungeClient.setEventHandler { [eventRouter] event in
-                            await eventRouter.handle(event)
-                        }
-                        await loungeClient.setCredentials(credentials)
-                        await loungeClient.start()
-                    }
-                    isPaired = true
+                    AppLog.info("MainView", "Pairing completed; starting LoungeClient")
+                    startClient(with: credentials)
                 }
             } else if showSettings {
                 // Render Settings directly inside the single popover instead of a broken .sheet
@@ -138,12 +126,25 @@ public struct MainView: View {
                 setupInitialState()
             }
         }
+        // Only ads found from the timeline: ads the TV reports itself are handled from their
+        // events by LoungeEventRouter, and must not go through a second handler.
+        .onChange(of: playerState.isTimelineAd) { _, isAd in
+            Task { await adHandler.handleAdDetected(isAd) }
+        }
+        // Confirmed end of any ad: restore the sound if it was muted (no-op otherwise).
+        .onChange(of: playerState.isAdPlaying) { _, isAd in
+            if !isAd { Task { await adHandler.handleAdNoLongerShowing() } }
+        }
         .onChange(of: preferences.keepPlayedHistory) { _, keep in
             if !keep { queueManager.clearHistory() }
         }
         .onChange(of: playerState.videoId) { _, newVideoId in
             handleVideoChanged(newVideoId)
         }
+        // SponsorBlock settings apply to the current video right away (segments are cached).
+        .onChange(of: preferences.isSponsorBlockEnabled) { handleVideoChanged(playerState.videoId) }
+        .onChange(of: preferences.skipCategories) { handleVideoChanged(playerState.videoId) }
+        .onChange(of: preferences.minimumSkipLength) { handleVideoChanged(playerState.videoId) }
         .onChange(of: playerState.currentTime) { _, newTime in
             skipEngine.evaluatePlayback(
                 currentTime: newTime,
@@ -154,15 +155,7 @@ public struct MainView: View {
         }
         .onChange(of: playerState.playbackState) { _, newState in
             if newState == .ended { queueManager.handleVideoPlaybackEnded() }
-            if newState == .playing {
-                skipEngine.scheduleNextSkip(
-                    currentTime: playerState.currentTime,
-                    duration: playerState.duration,
-                    isPlaying: true,
-                    offset: preferences.skipOffset,
-                    playbackSpeed: playerState.playbackSpeed
-                )
-            }
+            if newState == .playing { scheduleNextSkip() }
             Task { await adHandler.handlePlaybackStateChange(state: newState) }
         }
     }
@@ -192,21 +185,13 @@ public struct MainView: View {
             Group {
             switch selectedTab {
             case .search:
+                // QueueManager.playNow reports the title to PlayerState (onPlayVideo), so the
+                // player shows it right away instead of waiting for an oEmbed lookup.
                 SearchView(
                     searchService: searchService,
-                    onPlayNow: { item in
-                        let q = makeQueueItem(from: item)
-                        playerState.setMetadata(for: item.videoId, title: item.title, channelTitle: item.channelTitle)
-                        queueManager.playNow(item: q)
-                    },
-                    onPlayNext: { item in
-                        queueManager.playNext(item: makeQueueItem(from: item),
-                                             isCurrentlyPlaying: hasNowPlaying)
-                    },
-                    onAddToQueue: { item in
-                        queueManager.addToQueue(item: makeQueueItem(from: item),
-                                                isCurrentlyPlaying: hasNowPlaying)
-                    }
+                    onPlayNow: { queueManager.playNow(item: QueueItem($0)) },
+                    onPlayNext: { queueManager.playNext(item: QueueItem($0), isCurrentlyPlaying: hasNowPlaying) },
+                    onAddToQueue: { queueManager.addToQueue(item: QueueItem($0), isCurrentlyPlaying: hasNowPlaying) }
                 )
             case .upNext:
                 QueueView(
@@ -216,24 +201,11 @@ public struct MainView: View {
                     onRemoveItem: { id in queueManager.removeItem(id: id) },
                     onPlayItem: { item in
                         queueManager.removeItem(id: item.id)
-                        playerState.setMetadata(for: item.videoId, title: item.title, channelTitle: item.channelTitle)
                         queueManager.playNow(item: item)
                     },
                     onClearQueue: { queueManager.clearQueue() },
-                    onReplay: { item in
-                        playerState.setMetadata(for: item.videoId, title: item.title, channelTitle: item.channelTitle)
-                        queueManager.playNow(item: QueueItem(videoId: item.videoId, title: item.title,
-                                                             channelTitle: item.channelTitle,
-                                                             durationText: item.durationText,
-                                                             thumbnailURL: item.thumbnailURL))
-                    },
-                    onRequeue: { item in
-                        queueManager.addToQueue(item: QueueItem(videoId: item.videoId, title: item.title,
-                                                                channelTitle: item.channelTitle,
-                                                                durationText: item.durationText,
-                                                                thumbnailURL: item.thumbnailURL),
-                                                isCurrentlyPlaying: hasNowPlaying)
-                    },
+                    onReplay: { queueManager.playNow(item: $0.copy()) },
+                    onRequeue: { queueManager.addToQueue(item: $0.copy(), isCurrentlyPlaying: hasNowPlaying) },
                     onRemoveHistoryItem: { id in queueManager.removeFromHistory(id: id) },
                     onClearHistory: { queueManager.clearHistory() }
                 )
@@ -266,38 +238,15 @@ public struct MainView: View {
             playerState: playerState,
             queueCount: queueManager.queue.count,
             onPlayPause: {
-                let willPause = playerState.playbackState == .playing
-                Task {
-                    do {
-                        if willPause {
-                            try await loungeClient.pause()
-                        } else {
-                            try await loungeClient.play()
-                        }
-                    } catch {
-                        AppLog.error("MainView", "Play/Pause failed: \(error.localizedDescription)")
-                    }
+                if playerState.playbackState == .playing {
+                    loungeClient.fire("Pause") { try await $0.pause() }
+                } else {
+                    loungeClient.fire("Play") { try await $0.play() }
                 }
             },
-            onPrevious: {
-                Task {
-                    do {
-                        try await loungeClient.previous()
-                    } catch {
-                        AppLog.error("MainView", "Previous failed: \(error.localizedDescription)")
-                    }
-                }
-            },
+            onPrevious: { loungeClient.fire("Previous") { try await $0.previous() } },
             onNext: { queueManager.next() },
-            onSeek: { target in
-                Task {
-                    do {
-                        try await loungeClient.seekTo(seconds: target)
-                    } catch {
-                        AppLog.error("MainView", "Seek failed: \(error.localizedDescription)")
-                    }
-                }
-            },
+            onSeek: { target in loungeClient.fire("Seek") { try await $0.seekTo(seconds: target) } },
             onVolumeChange: { newVol in
                 playerState.noteLocalVolume(newVol)
                 // Chain sends so they reach the TV in order (an older value can't land last).
@@ -314,13 +263,7 @@ public struct MainView: View {
             onToggleMute: {
                 let newMute = !playerState.isMuted
                 playerState.noteLocalMute(newMute)
-                Task {
-                    do {
-                        try await loungeClient.setMuted(newMute)
-                    } catch {
-                        AppLog.error("MainView", "Toggle mute failed: \(error.localizedDescription)")
-                    }
-                }
+                loungeClient.fire("Toggle mute") { try await $0.setMuted(newMute) }
             }
         )
     }
@@ -348,8 +291,7 @@ public struct MainView: View {
                     showSettings = true
                 }
                 HeaderIconButton(symbol: "power", help: "Quit HeyListen!", pointSize: 12, verticalNudge: -0.5) {
-                    AppLog.info("MainView", "Quit tapped from main header")
-                    NSApp.terminate(nil)
+                    NSApp.quit(from: "header")
                 }
             }
         }
@@ -367,13 +309,7 @@ public struct MainView: View {
             .help(connectionLabel)
     }
 
-    private var connectionColor: Color {
-        switch playerState.connectionState {
-        case .connected:    return Color(red: 0.2, green: 0.78, blue: 0.35)
-        case .connecting:   return .orange
-        case .disconnected: return Color(NSColor.systemRed)
-        }
-    }
+    private var connectionColor: Color { playerState.connectionState.color }
 
     private var connectionStatusText: String {
         switch playerState.connectionState {
@@ -391,32 +327,20 @@ public struct MainView: View {
         }
     }
 
-    // MARK: - Helpers
-
-    private func makeQueueItem(from item: SearchResult) -> QueueItem {
-        QueueItem(
-            videoId: item.videoId,
-            title: item.title,
-            channelTitle: item.channelTitle,
-            durationText: item.durationText,
-            thumbnailURL: item.thumbnailURL
-        )
-    }
-
     // MARK: - Setup
 
     private func setupInitialState() {
         AppLog.info("MainView", "Initializing MainView state")
-        skipEngine.onPerformSeek = { [weak loungeClient] targetTime in
-            guard let client = loungeClient else { return }
+        skipEngine.onPerformSeek = { [loungeClient] targetTime in
             do {
-                try await client.seekTo(seconds: targetTime)
+                try await loungeClient.seekTo(seconds: targetTime)
             } catch {
                 AppLog.error("SkipEngine", "seekTo(\(targetTime)) failed: \(error.localizedDescription)")
             }
         }
 
         queueManager.onPlayVideo = { item in
+            playerState.noteVideoRequested(item.videoId)
             playerState.setMetadata(for: item.videoId, title: item.title, channelTitle: item.channelTitle)
         }
 
@@ -428,23 +352,33 @@ public struct MainView: View {
         if let name = creds.deviceName, !name.isEmpty {
             playerState.screenName = name
         }
+        startClient(with: creds)
+    }
+
+    /// Routes TV events to the UI state and opens the Lounge session.
+    private func startClient(with credentials: LoungeCredentials) {
         isPaired = true
         Task {
             await loungeClient.setEventHandler { [eventRouter] event in
                 await eventRouter.handle(event)
             }
-            await loungeClient.setCredentials(creds)
+            await loungeClient.setCredentials(credentials)
             await loungeClient.start()
         }
     }
 
+    private func scheduleNextSkip() {
+        skipEngine.scheduleNextSkip(
+            currentTime: playerState.currentTime,
+            duration: playerState.duration,
+            isPlaying: playerState.playbackState == .playing,
+            offset: preferences.skipOffset,
+            playbackSpeed: playerState.playbackSpeed
+        )
+    }
+
     private func handleVideoChanged(_ videoId: String) {
-        guard !videoId.isEmpty else {
-            playerState.sponsorSegments = []
-            skipEngine.reset()
-            return
-        }
-        guard preferences.isSponsorBlockEnabled else {
+        guard !videoId.isEmpty, preferences.isSponsorBlockEnabled else {
             playerState.sponsorSegments = []
             skipEngine.reset()
             return
@@ -455,19 +389,10 @@ public struct MainView: View {
                 categories: preferences.skipCategories,
                 minimumSkipLength: preferences.minimumSkipLength
             )
-            await MainActor.run {
-                if playerState.videoId == videoId {
-                    playerState.sponsorSegments = segments
-                    skipEngine.setSegments(segments, for: videoId)
-                    skipEngine.scheduleNextSkip(
-                        currentTime: playerState.currentTime,
-                        duration: playerState.duration,
-                        isPlaying: playerState.playbackState == .playing,
-                        offset: preferences.skipOffset,
-                        playbackSpeed: playerState.playbackSpeed
-                    )
-                }
-            }
+            guard playerState.videoId == videoId else { return }
+            playerState.sponsorSegments = segments
+            skipEngine.setSegments(segments, for: videoId)
+            scheduleNextSkip()
         }
     }
 }

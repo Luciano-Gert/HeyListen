@@ -23,4 +23,15 @@ public struct QueueItem: Identifiable, Equatable, Sendable, Codable {
         self.durationText = durationText
         self.thumbnailURL = thumbnailURL
     }
+
+    public init(_ result: SearchResult) {
+        self.init(videoId: result.videoId, title: result.title, channelTitle: result.channelTitle,
+                  durationText: result.durationText, thumbnailURL: result.thumbnailURL)
+    }
+
+    /// The same video as a new entry (a list can then hold it more than once).
+    public func copy() -> QueueItem {
+        QueueItem(videoId: videoId, title: title, channelTitle: channelTitle,
+                  durationText: durationText, thumbnailURL: thumbnailURL)
+    }
 }

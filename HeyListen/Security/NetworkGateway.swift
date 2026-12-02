@@ -1,5 +1,4 @@
 import Foundation
-import os
 import AppKit
 
 public enum NetworkGatewayError: LocalizedError, Equatable, Sendable {
@@ -37,7 +36,6 @@ public enum NetworkGatewayError: LocalizedError, Equatable, Sendable {
 public final class NetworkGateway: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     public static let shared = NetworkGateway()
 
-    private static let logger = Logger(subsystem: "com.luciano.HeyListen", category: "NetworkGateway")
     private static let allowedRootHosts = ["youtube.com", "sponsor.ajay.app", "i.ytimg.com"]
     public static let defaultMaxResponseSize = 10 * 1024 * 1024 // 10 MB
 
@@ -46,27 +44,24 @@ public final class NetworkGateway: NSObject, URLSessionTaskDelegate, @unchecked 
     private let imageCache = NSCache<NSURL, NSImage>()
 
     public init(maxResponseSize: Int = defaultMaxResponseSize) {
+        super.init()
+        self.session = makeSession(requestTimeout: 15, resourceTimeout: 60)
+        // The Lounge long-poll stays open for minutes at a time.
+        self.streamingSession = makeSession(requestTimeout: 180, resourceTimeout: 86_400)
+        self.imageCache.countLimit = 100
+        self.imageCache.totalCostLimit = 50 * 1024 * 1024
+    }
+
+    /// Ephemeral, cookie-less and cache-less: nothing is persisted between requests.
+    private func makeSession(requestTimeout: TimeInterval, resourceTimeout: TimeInterval) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
-        config.timeoutIntervalForRequest = 15.0
-        config.timeoutIntervalForResource = 60.0
-
-        let streamConfig = URLSessionConfiguration.ephemeral
-        streamConfig.urlCache = nil
-        streamConfig.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        streamConfig.httpCookieStorage = nil
-        streamConfig.httpShouldSetCookies = false
-        streamConfig.timeoutIntervalForRequest = 180.0
-        streamConfig.timeoutIntervalForResource = 86400.0
-
-        super.init()
-        self.session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
-        self.streamingSession = URLSession(configuration: streamConfig, delegate: self, delegateQueue: nil)
-        self.imageCache.countLimit = 100
-        self.imageCache.totalCostLimit = 50 * 1024 * 1024
+        config.timeoutIntervalForRequest = requestTimeout
+        config.timeoutIntervalForResource = resourceTimeout
+        return URLSession(configuration: config, delegate: self, delegateQueue: nil)
     }
 
     public static func validate(url: URL) -> Result<Void, NetworkGatewayError> {
@@ -103,27 +98,25 @@ public final class NetworkGateway: NSObject, URLSessionTaskDelegate, @unchecked 
     ) {
         guard let newURL = request.url,
               case .success = Self.validate(url: newURL) else {
-            Self.logger.warning("Rejected HTTP redirection to non-allowlisted destination")
+            AppLog.warning("NetworkGateway", "Rejected HTTP redirection to non-allowlisted destination")
             completionHandler(nil)
             return
         }
         completionHandler(request)
     }
 
+    private static func ensureAllowed(_ request: URLRequest) throws {
+        guard let url = request.url else {
+            throw NetworkGatewayError.invalidURL
+        }
+        try validate(url: url).get()
+    }
+
     public func request(
         _ request: URLRequest,
         maxResponseSize: Int = defaultMaxResponseSize
     ) async throws -> (Data, HTTPURLResponse) {
-        guard let url = request.url else {
-            throw NetworkGatewayError.invalidURL
-        }
-        switch Self.validate(url: url) {
-        case .success:
-            break
-        case .failure(let error):
-            throw error
-        }
-
+        try Self.ensureAllowed(request)
         let (data, response) = try await session.data(for: request)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw NetworkGatewayError.invalidResponse
@@ -137,16 +130,7 @@ public final class NetworkGateway: NSObject, URLSessionTaskDelegate, @unchecked 
     public func bytes(
         for request: URLRequest
     ) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
-        guard let url = request.url else {
-            throw NetworkGatewayError.invalidURL
-        }
-        switch Self.validate(url: url) {
-        case .success:
-            break
-        case .failure(let error):
-            throw error
-        }
-
+        try Self.ensureAllowed(request)
         let (asyncBytes, response) = try await streamingSession.bytes(for: request)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw NetworkGatewayError.invalidResponse
@@ -163,10 +147,8 @@ public final class NetworkGateway: NSObject, URLSessionTaskDelegate, @unchecked 
         if let cached = imageCache.object(forKey: url as NSURL) {
             return cached
         }
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
         do {
-            let (data, response) = try await request(req, maxResponseSize: 5 * 1024 * 1024)
+            let (data, response) = try await request(URLRequest(url: url), maxResponseSize: 5 * 1024 * 1024)
             guard response.statusCode == 200, let image = NSImage(data: data) else {
                 return nil
             }
@@ -175,5 +157,28 @@ public final class NetworkGateway: NSObject, URLSessionTaskDelegate, @unchecked 
         } catch {
             return nil
         }
+    }
+}
+
+extension URLRequest {
+    /// A POST request with an `application/x-www-form-urlencoded` body.
+    static func formPost(_ url: URL, _ params: [String: String]) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data(formEncode(params).utf8)
+        return request
+    }
+
+    /// Form-encodes key/value pairs (sorted, so request bodies are deterministic). Everything except
+    /// RFC 3986 unreserved characters is percent-encoded, including `&`, `=` and `+`.
+    static func formEncode(_ params: [String: String]) -> String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        func encode(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s }
+        return params
+            .sorted { $0.key < $1.key }
+            .map { "\(encode($0.key))=\(encode($0.value))" }
+            .joined(separator: "&")
     }
 }

@@ -1,5 +1,4 @@
 import Foundation
-import os
 
 @Observable
 @MainActor
@@ -29,7 +28,6 @@ public final class SearchService {
     private var generation = 0
     private var lastCompletedQuery: String?
     private let gateway: NetworkGateway
-    private static let logger = Logger(subsystem: "com.luciano.HeyListen", category: "SearchService")
     private static let logCategory = "SearchService"
 
     public init(gateway: NetworkGateway = .shared) {
@@ -176,11 +174,8 @@ public final class SearchService {
             return nil
         }
 
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-
         do {
-            let (data, response) = try await gateway.request(request)
+            let (data, response) = try await gateway.request(URLRequest(url: url))
             guard response.statusCode == 200,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 return nil
@@ -188,8 +183,7 @@ public final class SearchService {
 
             let title = json["title"] as? String ?? "YouTube Video"
             let author = json["author_name"] as? String ?? ""
-            let thumbStr = json["thumbnail_url"] as? String
-            let thumbURL = thumbStr != nil ? URL(string: thumbStr!) : nil
+            let thumbURL = (json["thumbnail_url"] as? String).flatMap(URL.init(string:))
 
             return SearchResult(
                 videoId: videoId,

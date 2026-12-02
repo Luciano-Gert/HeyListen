@@ -1,9 +1,7 @@
 import Foundation
-import os
 
 // Isolated parser for extracting video search results from YouTube HTML
 public enum SearchResultParser {
-    private static let logger = Logger(subsystem: "com.luciano.HeyListen", category: "SearchResultParser")
 
     public static func parse(html: String) -> [SearchResult] {
         guard let jsonString = extractInitialDataJSON(from: html),

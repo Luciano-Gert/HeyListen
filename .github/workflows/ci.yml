@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build & test
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: xcodebuild -version
+
+      # Unsigned ad-hoc build, same as a local build. Tests don't need a TV or the network.
+      - name: Build and run tests
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project HeyListen.xcodeproj \
+            -scheme HeyListen \
+            -destination 'platform=macOS' \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY=- \
+            | tee xcodebuild.log | grep -E "error:|✘|✔ Test run|TEST (SUCCEEDED|FAILED)|BUILD (SUCCEEDED|FAILED)"
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: xcodebuild.log

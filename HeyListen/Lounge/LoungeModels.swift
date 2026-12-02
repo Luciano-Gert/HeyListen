@@ -56,6 +56,11 @@ public struct AdStateData: Sendable, Equatable {
         self.currentTime = currentTime
         self.isSkipEnabled = isSkipEnabled
     }
+
+    /// "0" (ad finished) or "1082" (ad skipped), reported once the video's own timeline resumes.
+    public var isAdEnding: Bool {
+        (adState == "0" || adState == "1082") && currentTime != 0
+    }
 }
 
 public struct AdPlayingData: Sendable, Equatable {

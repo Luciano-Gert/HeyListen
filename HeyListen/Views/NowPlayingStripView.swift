@@ -15,7 +15,6 @@ public struct NowPlayingStripView: View {
     @State private var volumeDebounceTask: Task<Void, Never>?
     @State private var lastVolumeSentAt: Date = .distantPast
     private static let volumeSendInterval: TimeInterval = 0.15
-    @State private var thumbnailImage: NSImage?
 
     public init(
         playerState: PlayerState,
@@ -143,9 +142,6 @@ public struct NowPlayingStripView: View {
                 localVolume = Double(newRemoteVolume)
             }
         }
-        .task(id: playerState.videoId) {
-            await loadCurrentThumbnail(for: playerState.videoId)
-        }
         .onAppear {
             localVolume = Double(playerState.volume)
         }
@@ -171,38 +167,17 @@ public struct NowPlayingStripView: View {
         .help(help)
     }
 
-    @ViewBuilder
     private var thumbnailView: some View {
-        Group {
-            if let image = thumbnailImage, !playerState.videoId.isEmpty {
-                Image(nsImage: image)
-                    .resizable()
-                    .aspectRatio(16 / 9, contentMode: .fill)
-            } else {
-                Rectangle()
-                    .fill(Color.secondary.opacity(0.12))
-                    .overlay {
-                        Image(systemName: playerState.isAdPlaying ? "megaphone.fill" : "tv")
-                            .font(.system(size: 18))
-                            .foregroundColor(.secondary.opacity(0.6))
-                    }
-            }
-        }
-        .frame(width: 96, height: 54)
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        VideoThumbnail(
+            url: VideoThumbnail.url(forVideoId: playerState.videoId),
+            width: 96, height: 54, cornerRadius: 6,
+            placeholderSymbol: playerState.isAdPlaying ? "megaphone.fill" : "tv",
+            placeholderSymbolSize: 18
+        )
         .overlay(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
         )
-    }
-
-    private func loadCurrentThumbnail(for videoId: String) async {
-        guard !videoId.isEmpty,
-              let url = URL(string: "https://i.ytimg.com/vi/\(videoId)/mqdefault.jpg") else {
-            thumbnailImage = nil
-            return
-        }
-        thumbnailImage = await NetworkGateway.shared.loadImage(from: url)
     }
 
     /// Throttle (not debounce): the first change is sent immediately, then at most every 150 ms while

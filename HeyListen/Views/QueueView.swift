@@ -145,24 +145,16 @@ private struct QueueRowView: View {
     let buttons: [RowButton]
 
     @State private var isHovering = false
-    @State private var thumbnailImage: NSImage?
 
     var body: some View {
         HStack(spacing: 10) {
             leadingView
                 .frame(width: 14)
 
-            Group {
-                if let image = thumbnailImage {
-                    Image(nsImage: image)
-                        .resizable()
-                        .aspectRatio(16 / 9, contentMode: .fill)
-                } else {
-                    Rectangle().fill(Color.secondary.opacity(0.12))
-                }
-            }
-            .frame(width: 64, height: 36)
-            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            VideoThumbnail(
+                url: item.thumbnailURL ?? VideoThumbnail.url(forVideoId: item.videoId),
+                width: 64, height: 36, cornerRadius: 4
+            )
             .opacity(dimmed ? 0.6 : 1)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -191,17 +183,7 @@ private struct QueueRowView: View {
             .opacity(isHovering ? 1 : 0.55)
         }
         .padding(.horizontal, 12)
-        .background(isHovering ? Color.secondary.opacity(0.06) : Color.clear)
-        .contentShape(Rectangle())
-        .onHover { h in
-            withAnimation(.easeInOut(duration: 0.1)) { isHovering = h }
-        }
-        .task {
-            let url = item.thumbnailURL ?? URL(string: "https://i.ytimg.com/vi/\(item.videoId)/mqdefault.jpg")
-            if let url {
-                thumbnailImage = await NetworkGateway.shared.loadImage(from: url)
-            }
-        }
+        .hoverableRow($isHovering)
     }
 
     @ViewBuilder
