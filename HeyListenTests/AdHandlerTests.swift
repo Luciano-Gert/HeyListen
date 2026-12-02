@@ -41,3 +41,50 @@ struct AdHandlerTests {
         #expect(await !handler.isMutedForAd)
     }
 }
+
+/// Skip Ad is retried while the ad is still showing (the command can fail or be ignored).
+/// Uses a short retry interval; commands fail because the client is unpaired.
+struct AdSkipRetryTests {
+    private func makeHandler() -> AdHandler {
+        AdHandler(loungeClient: .isolatedForTests(), preferences: .shared, skipRetryInterval: 0.05)
+    }
+
+    private func settle() async { try? await Task.sleep(nanoseconds: 500_000_000) }
+
+    @Test func failedSkipIsRetriedUntilTheLimit() async {
+        guard AppPreferences.shared.skipAds else { return }
+        let handler = makeHandler()
+        await handler.handleAdPlaying(AdPlayingData(contentVideoId: "v", isSkipEnabled: true))
+        await settle()
+        #expect(await handler.skipAttempts == 5)   // first try + 4 retries
+    }
+
+    @Test func retriesStopWhenTheAdEnds() async {
+        guard AppPreferences.shared.skipAds else { return }
+        let handler = makeHandler()
+        await handler.handleAdPlaying(AdPlayingData(contentVideoId: "v", isSkipEnabled: true))
+        await handler.handleAdNoLongerShowing()
+        await settle()
+        #expect(await handler.skipAttempts == 1)
+    }
+
+    @Test func duplicateSkippableEventsShareOneRetryLoop() async {
+        guard AppPreferences.shared.skipAds else { return }
+        let handler = makeHandler()
+        for _ in 0..<3 {
+            await handler.handleAdStateChange(AdStateData(adState: "1081", currentTime: 0, isSkipEnabled: true))
+        }
+        await settle()
+        #expect(await handler.skipAttempts == 5)
+    }
+
+    @Test func timelineAdUsesTheSameRetries() async {
+        guard AppPreferences.shared.skipAds else { return }
+        let handler = makeHandler()
+        await handler.handleAdDetected(true)
+        await settle()
+        #expect(await handler.skipAttempts == 5)
+        await handler.handleAdDetected(false)
+        #expect(await !handler.isMutedForAd)
+    }
+}

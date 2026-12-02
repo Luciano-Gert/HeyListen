@@ -11,12 +11,24 @@ public actor AdHandler {
     private var savedVolume: Int = 100
     private var savedMuted: Bool = false
 
+    /// Skip Ad is retried while the ad is still showing: the command can fail (network, dropped
+    /// session) or be ignored by the TV, and YouTube only allows skipping after ~5 seconds.
+    /// 4 retries 2 s apart cover that window.
+    private let skipRetryInterval: TimeInterval
+    private static let maxSkipRetries = 4
+    private var skipLoop: Task<Void, Never>?
+    private var skipLoopID = 0
+    /// Skip Ad commands sent so far (tests).
+    private(set) var skipAttempts = 0
+
     public init(
         loungeClient: LoungeClient,
-        preferences: AppPreferences = .shared
+        preferences: AppPreferences = .shared,
+        skipRetryInterval: TimeInterval = 2
     ) {
         self.loungeClient = loungeClient
         self.preferences = preferences
+        self.skipRetryInterval = skipRetryInterval
     }
 
     public func handleVolumeChange(volume: Int, muted: Bool) {
@@ -43,21 +55,21 @@ public actor AdHandler {
         await handleAdShowing(isSkipEnabled: ad.isSkipEnabled, source: "adPlaying")
     }
 
-    /// Skip the ad when the TV allows it, otherwise mute it until it ends.
+    /// Skip the ad when the TV allows it (retrying until it's gone), otherwise mute it until it ends.
     ///
-    /// Sending skipAd doesn't restore the volume: the skip can fail, or the TV can ignore it. If the
-    /// ad was muted, the sound comes back only once the TV confirms the ad is over (an ad-ended
-    /// `onAdStateChange` or playback resuming, see `handlePlaybackStateChange`).
+    /// Sending skipAd doesn't restore the volume. If the ad was muted, the sound comes back only once
+    /// the TV confirms the ad is over (an ad-ended `onAdStateChange`, playback resuming or a new video).
     private func handleAdShowing(isSkipEnabled: Bool, source: String) async {
         if isSkipEnabled && preferences.skipAds {
-            await trySkip(reason: "\(source) reports the ad is skippable")
+            isAdPlaying = true
+            startSkipping(reason: "\(source) reports the ad is skippable")
         } else if preferences.muteAds {
             await handleAdStarted()
         }
     }
 
-    /// For ads detected from the timeline (no ad events from the TV): mute, and try to skip —
-    /// once right away and once after 5.5s, when YouTube usually makes ads skippable.
+    /// For ads detected from the timeline (no ad events from the TV): mute, and keep trying to skip
+    /// until the ad is gone (it usually becomes skippable after ~5 seconds).
     public func handleAdDetected(_ active: Bool) async {
         guard active else {
             await handleAdEnded()
@@ -69,17 +81,33 @@ public actor AdHandler {
             isAdPlaying = true
         }
         guard preferences.skipAds else { return }
-        await trySkip(reason: "ad detected")
-        try? await Task.sleep(nanoseconds: 5_500_000_000)
-        if isAdPlaying {
-            await trySkip(reason: "ad still playing after 5.5s")
+        startSkipping(reason: "ad detected from timeline")
+    }
+
+    /// Sends Skip Ad now, then again every `skipRetryInterval` while the ad is still showing, up to
+    /// `maxSkipRetries` times. Duplicate ad events while it runs don't start a second loop.
+    private func startSkipping(reason: String) {
+        guard skipLoop == nil else { return }
+        skipLoopID += 1
+        let id = skipLoopID
+        skipLoop = Task {
+            await sendSkip(reason: reason)
+            for retry in 1...Self.maxSkipRetries {
+                try? await Task.sleep(nanoseconds: UInt64(skipRetryInterval * 1_000_000_000))
+                guard !Task.isCancelled, isAdPlaying else { break }
+                await sendSkip(reason: "ad still showing (retry \(retry)/\(Self.maxSkipRetries))")
+            }
+            if skipLoopID == id { skipLoop = nil }   // a newer loop may have replaced this one
         }
     }
 
-    /// Whether HeyListen has muted the TV for an ad and not yet restored it (tests).
-    var isMutedForAd: Bool { wasMutedByAd }
+    private func stopSkipping() {
+        skipLoop?.cancel()
+        skipLoop = nil
+    }
 
-    private func trySkip(reason: String) async {
+    private func sendSkip(reason: String) async {
+        skipAttempts += 1
         AppLog.info(Self.logCategory, "Trying skipAd (\(reason))")
         do {
             try await loungeClient.skipAd()
@@ -88,11 +116,15 @@ public actor AdHandler {
         }
     }
 
+    /// Whether HeyListen has muted the TV for an ad and not yet restored it (tests).
+    var isMutedForAd: Bool { wasMutedByAd }
+
     /// Called when the player stops showing an ad (playback resumed, an ad-ended event or a new
-    /// video). Restores the sound if an ad muted it.
+    /// video). Stops skip retries and restores the sound if an ad muted it.
     public func handleAdNoLongerShowing() async {
-        guard wasMutedByAd else { return }
-        AppLog.info(Self.logCategory, "Ad no longer showing; restoring audio")
+        if wasMutedByAd {
+            AppLog.info(Self.logCategory, "Ad no longer showing; restoring audio")
+        }
         await handleAdEnded()
     }
 
@@ -118,6 +150,7 @@ public actor AdHandler {
 
     private func handleAdEnded() async {
         isAdPlaying = false
+        stopSkipping()
         guard wasMutedByAd else { return }
         wasMutedByAd = false
         let restoreVol = max(1, savedVolume)
